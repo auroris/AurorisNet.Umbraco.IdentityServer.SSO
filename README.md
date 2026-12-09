@@ -62,7 +62,7 @@ All settings across all four sections, login flows, member Razor helpers, accoun
 
 ## Supported versions
 
-- Umbraco 18: <!-- umbraco-releases 18 -->18.0.0 to 18.3.2<!-- /umbraco-releases --> (.NET 10)
+- Umbraco 18: <!-- umbraco-releases 18 -->18.0.0 to 18.3.3<!-- /umbraco-releases --> (.NET 10)
 
 ## Documentation
 
