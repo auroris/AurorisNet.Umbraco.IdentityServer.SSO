@@ -28,8 +28,7 @@ public sealed record ProvisioningResult(bool Allowed, string? Reason = null, str
 }
 
 /// <summary>
-/// Explicit account provisioning and SID linking for callers that opt into <see cref="AccountSource"/>.
-/// OpenID Connect sign-in uses Umbraco's native external-login managers instead of this policy.
+/// Account provisioning and SID linking for directory-managed sign-in and explicit callers.
 /// The directory picker uses <see cref="LinkAsync"/> when an administrator creates an account.
 /// </summary>
 /// <remarks>

@@ -1,6 +1,6 @@
 # Developing
 
-Requires the .NET 10 SDK (`global.json`) and a sibling `../AurorisNet.IdentityServer` checkout (or `-p:UseIdentityServerSource=false` to use NuGet). Release packs require `-p:UseIdentityServerSource=false`. The Windows sign-in test requires Windows.
+Requires the .NET 10 SDK (`global.json`) and a NuGet feed containing the pinned IdentityServer dependency. To co-edit the sibling IdentityServer checkout, set `UseIdentityServerSource` to `true` in an untracked `Directory.Build.user.props`. Release builds use the pinned package. The Windows sign-in test requires Windows.
 
 ```powershell
 dotnet build -c Release
@@ -9,7 +9,7 @@ dotnet test --project tests/IdentityServer.Sso.Tests -c Release -p:UmbracoVersio
 dotnet pack src/AurorisNet.Umbraco.IdentityServer.SSO.csproj -c Release -o artifacts/packages
 ```
 
-MSBuild properties: `UseIdentityServerSource` (default `true`) and `IdentityServerRoot` (default `../AurorisNet.IdentityServer`).
+MSBuild properties include `UseIdentityServerSource` (default `false`) and `IdentityServerRoot` (default `../AurorisNet.IdentityServer`).
 
 Umbraco API touchpoints to check if a new release fails tests: `AddBackOfficeExternalLogins`, `AddMemberExternalLogins`, `BackOfficeLoginController`, `IPackageManifestReader`, `IUserService`, `IMemberEditingService`, Umbraco OpenIddict server events, `UmbracoPipelineFilter`, and `AurorisNet.IdentityServer` client validation handlers.
 

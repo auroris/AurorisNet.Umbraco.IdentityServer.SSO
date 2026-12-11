@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
@@ -67,6 +68,49 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
     private const string DomainMembers = "UmbracoMembers.Domain";
 
     private TestSite Site => fixture.Site;
+
+    [Theory]
+    [InlineData(false, "Sso Members")]
+    [InlineData(true, "Sso Editors")]
+    public async Task Directory_managed_sign_in_requires_a_matching_group_and_applies_revocations(bool backOffice, string group)
+    {
+        using var scope = Site.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var settings = services.GetRequiredService<IOptions<AccountsSettings>>().Value;
+        var original = backOffice ? settings.BackOfficeUsersManagedBy : settings.MembersManagedBy;
+        var name = backOffice ? Domain : DomainMembers;
+        var scheme = (await services.GetRequiredService<IAuthenticationSchemeProvider>().GetSchemeAsync(name))!;
+        var options = services.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>().Get(name);
+        var user = backOffice ? "editor-ticket" : "member-ticket";
+        var email = user + "@example.test";
+        var account = Account(backOffice ? "S-1-5-21-100-200-300-944" : "S-1-5-21-100-200-300-945", "DOMAIN\\" + user, email);
+        async Task<bool> RefusedAsync(params string[] groups)
+        {
+            var identity = new ClaimsIdentity((account with { Groups = groups }).ToClaims(), name);
+            var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), new AuthenticationProperties(), name);
+            var http = new DefaultHttpContext { RequestServices = services };
+            var received = new TicketReceivedContext(http, scheme, options, ticket);
+            await options.Events.TicketReceived(received);
+            return received.Result?.Handled == true;
+        }
+        bool Exists() => backOffice ? services.GetRequiredService<IUserService>().GetByEmail(email) is not null
+                                    : services.GetRequiredService<IMemberService>().GetByEmail(email) is not null;
+        try
+        {
+            if (backOffice) settings.BackOfficeUsersManagedBy = AccountSource.ActiveDirectory;
+            else settings.MembersManagedBy = AccountSource.ActiveDirectory;
+            Assert.True(await RefusedAsync());
+            Assert.False(Exists());
+            Assert.False(await RefusedAsync(group));
+            Assert.True(Exists());
+            Assert.True(await RefusedAsync());
+        }
+        finally
+        {
+            if (backOffice) settings.BackOfficeUsersManagedBy = original;
+            else settings.MembersManagedBy = original;
+        }
+    }
 
     [Fact]
     public async Task Both_audiences_get_an_OpenID_Connect_provider_that_reads_metadata_in_process()

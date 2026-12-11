@@ -6,8 +6,7 @@ using System.Text.RegularExpressions;
 namespace IdentityServer.Sso;
 
 /// <summary>
-/// Account facts for explicit provisioning, which can be read from identity-server claims.
-/// The OpenID Connect login flow passes its principal directly to Umbraco instead.
+/// Account facts from the validated OIDC ticket for directory-managed sign-in.
 /// </summary>
 /// <param name="ProviderKey">The stable key stored as the external login: the Windows SID, which is also the identity server's subject.</param>
 /// <param name="AccountName">The Windows account name, <c>DOMAIN\user</c> or <c>MACHINE\user</c>.</param>

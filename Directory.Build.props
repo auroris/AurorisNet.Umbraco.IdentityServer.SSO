@@ -1,4 +1,5 @@
 <Project>
+  <Import Project="Directory.Build.user.props" Condition="Exists('Directory.Build.user.props')" />
   <PropertyGroup>
     <!-- The Umbraco releases the tests have run on: the first and the newest of each major version. The New Umbraco releases workflow adds each new release that passes. -->
     <UmbracoReleases>18.0.0;18.3.2;18.3.3</UmbracoReleases>

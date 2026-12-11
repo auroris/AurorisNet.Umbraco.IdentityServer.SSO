@@ -44,9 +44,8 @@ public sealed class MemberSeed
 }
 
 /// <summary>
-/// Account administration and explicit provisioning options, bound from the <c>Accounts</c> section.
-/// OpenID Connect uses <see cref="IdentityServerSettings.BackOfficeAutoLink"/> and
-/// <see cref="IdentityServerSettings.MemberAutoLink"/> instead of the legacy provisioning policy.
+/// Account administration and audience-specific sign-in policies, bound from the <c>Accounts</c> section.
+/// Umbraco-managed accounts use native external-login options. Directory-managed accounts are synchronized at sign-in.
 /// Array properties have no code defaults on purpose: the configuration binder appends
 /// configured elements to a pre-populated array.
 /// </summary>
@@ -55,10 +54,10 @@ public sealed class AccountsSettings
     /// <summary>The configuration section these settings bind from.</summary>
     public const string SectionName = "Accounts";
 
-    /// <summary>Policy for explicit calls to AccountProvisioning; unused by OpenID Connect sign-in.</summary>
+    /// <summary>Policy for backoffice directory sign-in.</summary>
     public AccountSource BackOfficeUsersManagedBy { get; set; } = AccountSource.Umbraco;
 
-    /// <summary>Member policy for explicit calls to AccountProvisioning; unused by OpenID Connect sign-in.</summary>
+    /// <summary>Policy for member directory sign-in.</summary>
     public AccountSource MembersManagedBy { get; set; } = AccountSource.Umbraco;
 
     /// <summary>

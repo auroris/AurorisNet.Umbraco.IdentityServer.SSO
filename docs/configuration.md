@@ -50,7 +50,7 @@ Changes apply on restart except `Accounts:RetireDeletedUsers` and `Accounts:Reti
 | `MemberTypeAlias` | `Member` | Member type for seeded/provisioned members. |
 | `RetireDeletedUsers` / `RetireDeletedMembers` | `true` | Soft-retire deleted accounts that signed in or have external links. |
 | `SeedCurrentWindowsUserAsAdministrator` | `false` | Dev helper: creates `<Windows user>@localhost` as an administrator at startup. |
-| `BackOfficeUsersManagedBy` / `MembersManagedBy` | `Umbraco` | `AccountProvisioning` mode: `Umbraco` (link existing) or `ActiveDirectory` (create/sync from directory groups). |
+| `BackOfficeUsersManagedBy` / `MembersManagedBy` | `Umbraco` | `AccountProvisioning` mode. `Umbraco` uses native external sign-in. `ActiveDirectory` creates or synchronizes accounts from validated directory group claims. |
 | `ActiveDirectoryGroupPattern` | unset | Regex selecting Umbraco groups managed in `ActiveDirectory` mode (unset manages all groups). |
 | `LinkByUserNameOnFirstSignIn` | `true` | Allows `AccountProvisioning` to claim unlinked accounts by email/username. |
 
@@ -76,4 +76,4 @@ Serves `/.well-known/openid-configuration`, `/.well-known/jwks`, `/connect/autho
 
 - **Retirement:** Deleting a linked or previously signed-in user/member (other than the built-in admin) disables it, rotates its security stamp, renames username to its SID (or `retired-<key>`) and email to `<username>@retired.invalid`, preserving history and audit entries while freeing the original username/email.
 - **Startup seeding:** `ConfiguredAccounts` creates listed groups/accounts in order (call `ConfiguredAccounts.EnsureGroupsAsync()` early if importing content before startup).
-- **`AccountProvisioning`:** Helper for code holding directory `SsoAccount` data (unused by the OIDC handler itself); links by SID via `LinkAsync` or optional AD group sync.
+- **`AccountProvisioning`:** The OIDC callback applies this service when the audience uses `ActiveDirectory`. It checks the authenticated subject, synchronizes the configured groups from role claims, and declines sign-in when policy refuses the account. Umbraco handles the external login after that check. The default `Umbraco` mode uses native auto-link settings.

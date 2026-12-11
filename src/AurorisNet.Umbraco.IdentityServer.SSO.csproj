@@ -23,11 +23,8 @@
     <NuGetAuditMode>direct</NuGetAuditMode>
     <!-- The IIS helper in tools/ is run by hand, never by NuGet, so its name is not one of NuGet's install scripts. -->
     <NoWarn>$(NoWarn);NU5111</NoWarn>
-    <!-- IdentityServer.Core builds from the sibling IdentityServer checkout, so a site that also builds the Add from
-         directory package from source gets one ActiveDirectory assembly. Set UseIdentityServerSource to false to use
-         the AurorisNet.IdentityServer package instead, as the release workflow does. -->
     <IdentityServerRoot Condition="'$(IdentityServerRoot)' == ''">$(MSBuildThisFileDirectory)..\..\AurorisNet.IdentityServer</IdentityServerRoot>
-    <UseIdentityServerSource Condition="'$(UseIdentityServerSource)' == ''">true</UseIdentityServerSource>
+    <UseIdentityServerSource Condition="'$(UseIdentityServerSource)' == ''">false</UseIdentityServerSource>
   </PropertyGroup>
   <ItemGroup>
     <!-- The implicit usings of the Web SDK, which this code was written against. -->

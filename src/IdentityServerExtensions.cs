@@ -3,6 +3,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Umbraco.Cms.Api.Management.Security;
@@ -179,11 +180,11 @@ public static class IdentityServerExtensions
                 ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator,
             };
         }
-        options.Events.OnTicketReceived = OnTicketReceivedAsync;
+        options.Events.OnTicketReceived = context => OnTicketReceivedAsync(context, audience == "backoffice");
         options.Events.OnRemoteFailure = OnRemoteFailureAsync;
     }
 
-    private static async Task OnTicketReceivedAsync(TicketReceivedContext context)
+    private static async Task OnTicketReceivedAsync(TicketReceivedContext context, bool backOffice)
     {
         var providerKey = context.Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value
             ?? context.Principal?.FindFirst("sub")?.Value;
@@ -197,6 +198,28 @@ public static class IdentityServerExtensions
             context.Principal,
             manualLinkUserId);
 
+        var status = "unauthorized";
+        var services = context.HttpContext.RequestServices;
+        var settings = services.GetRequiredService<IOptions<AccountsSettings>>().Value;
+        var source = backOffice ? settings.BackOfficeUsersManagedBy : settings.MembersManagedBy;
+        if (refusal is null && string.IsNullOrEmpty(manualLinkUserId) && source == AccountSource.ActiveDirectory)
+        {
+            if (context.Principal is null || string.IsNullOrWhiteSpace(providerKey))
+                refusal = "The identity server did not identify a directory account.";
+            else
+            {
+                var account = SsoAccount.FromPrincipal(context.Principal);
+                var provisioning = services.GetRequiredService<AccountProvisioning>();
+                var result = backOffice
+                    ? await provisioning.ProvisionBackOfficeAsync(account, context.Scheme.Name)
+                    : await provisioning.ProvisionMemberAsync(account, context.Scheme.Name);
+                if (!result.Allowed)
+                {
+                    refusal = result.Reason ?? "Directory policy did not allow this sign-in.";
+                    status = result.Status;
+                }
+            }
+        }
         if (refusal is null)
             return;
 
@@ -209,7 +232,7 @@ public static class IdentityServerExtensions
             context.Scheme.DisplayName ?? "Identity server",
             context.Properties,
             refusal,
-            "unauthorized");
+            status);
     }
 
     /// <summary>Shows protocol failures (an identity server error, a lost correlation cookie) the same way as a refusal.</summary>
