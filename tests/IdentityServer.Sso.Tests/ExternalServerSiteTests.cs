@@ -99,6 +99,7 @@ public sealed class ExternalServerSiteTests
             ["IdentityServer:Authority"] = authority.Origin,
             ["IdentityServer:RequireHttpsMetadata"] = "false",
             ["IdentityServer:ClientId"] = "sso-site",
+            ["Accounts:LinkByUserNameOnFirstSignIn"] = "false",
             ["IdentityServer:BackOfficeAutoLink:AutoLinkExternalAccount"] = "true",
             ["IdentityServer:BackOfficeAutoLink:DefaultUserGroups:0"] = "editor",
             ["IdentityServer:MemberAutoLink:AutoLinkExternalAccount"] = "true",
@@ -107,6 +108,16 @@ public sealed class ExternalServerSiteTests
         var externalLogins = site.Services.GetRequiredService<IExternalLoginWithKeyService>();
         var memberService = site.Services.GetRequiredService<IMemberService>();
         var userService = site.Services.GetRequiredService<IUserService>();
+
+        var unlinked = await site.CreateUserAsync("handmade", "handmade@example.test", "Hand Made");
+        using (var scope = site.Services.CreateScope())
+        {
+            var manager = scope.ServiceProvider.GetRequiredService<IBackOfficeSignInManager>();
+            var attempt = await manager.ExternalLoginSignInAsync(
+                BuildExternalLoginInfo("Umbraco.Domain", sid2, "Other", unlinked.Email), isPersistent: false);
+            Assert.True(attempt.IsNotAllowed);
+            Assert.Empty(externalLogins.GetExternalLogins(unlinked.Key));
+        }
 
         // ── 1. Members: Member A (SID-1) auto-links/creates shared.member@example.test; Member B (SID-2) with the same email is refused ──
         authority.SetUser(sid1, "DOMAIN\\member.a", "Member A", sharedMemberEmail);

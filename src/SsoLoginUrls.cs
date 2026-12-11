@@ -35,6 +35,10 @@ public static class SsoLoginUrls
     {
         if (!IsLocalUrl(url)) return context.Request.PathBase + "/";
         if (url!.StartsWith("~/", StringComparison.Ordinal)) url = context.Request.PathBase + url[1..];
+        var path = url.Split('?', '#')[0];
+        if (path.Contains('\\') || !new PathString(path).StartsWithSegments(context.Request.PathBase)
+            || path.Split('/').Any(segment => Uri.UnescapeDataString(segment) is "." or ".."))
+            return context.Request.PathBase + "/";
         var fragmentIndex = url.IndexOf('#');
         var fragment = fragmentIndex >= 0 ? url[fragmentIndex..] : "";
         var destination = fragmentIndex >= 0 ? url[..fragmentIndex] : url;

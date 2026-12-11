@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Primitives;
 using Umbraco.Cms.Api.Management;
+using Umbraco.Cms.Web.Website.Controllers;
 
 namespace IdentityServer.Sso;
 
@@ -31,5 +32,12 @@ internal sealed class BackOfficeLocalLoginFilter : IActionFilter
         context.Result = new RedirectResult(request.PathBase + request.Path + QueryString.Create(query));
     }
 
-    public void OnActionExecuted(ActionExecutedContext context) { }
+    public void OnActionExecuted(ActionExecutedContext context)
+    {
+        if (context.Controller is not (UmbLoginController or UmbExternalLoginController or UmbLoginStatusController)) return;
+        if (context.Result is LocalRedirectResult local)
+            local.Url = SsoLoginUrls.CleanReturnUrl(context.HttpContext, local.Url);
+        else if (context.Result is RedirectResult redirect)
+            redirect.Url = SsoLoginUrls.CleanReturnUrl(context.HttpContext, redirect.Url);
+    }
 }

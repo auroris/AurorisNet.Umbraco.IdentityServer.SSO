@@ -23,8 +23,13 @@ public sealed class EmbeddedIdentityServerHost : IDisposable, IAsyncDisposable
         IOptions<IdentityServerSettings> site, IWebHostEnvironment environment)
     {
         var embedded = settings.Value;
-        var coreConfiguration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        var configuration = parent.GetService<IConfiguration>();
+        var coreConfiguration = new ConfigurationBuilder()
+            .AddInMemoryCollection(configuration?.GetSection("IdentityServer:Directory").AsEnumerable() ?? [])
+            .AddInMemoryCollection(new Dictionary<string, string?>
         {
+            ["IdentityServer:Authentication:Mode"] = configuration?["IdentityServer:Authentication:Mode"],
+            ["Directory:UseLocalAccounts"] = configuration?["Directory:UseLocalAccounts"],
             ["IdentityServer:PersistKeys"] = embedded.PersistKeys.ToString(),
             ["IdentityServer:DataPath"] = Path.GetFullPath(string.IsNullOrWhiteSpace(embedded.DataPath)
                 ? EmbeddedIdentityServerSettings.DefaultDataPath : embedded.DataPath, environment.ContentRootPath),

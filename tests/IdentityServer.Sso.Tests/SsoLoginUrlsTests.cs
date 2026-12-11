@@ -12,6 +12,9 @@ public sealed class SsoLoginUrlsTests
     [InlineData("/\\other.example/private")]
     [InlineData("relative/path")]
     [InlineData("/page\nLocation: https://other.example")]
+    [InlineData("/sibling/page")]
+    [InlineData("/wing-other/page")]
+    [InlineData("/wing/%2e%2e/sibling")]
     [InlineData(null)]
     public void Unsafe_return_urls_fall_back_inside_the_current_application(string? target)
     {

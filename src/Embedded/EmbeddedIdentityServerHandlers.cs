@@ -95,6 +95,12 @@ public sealed class EmbeddedWindowsSignInFallback(WindowsAuthenticationAvailabil
             context.Reject(Errors.AccessDenied, "Windows authentication failed.");
             return;
         }
+        if (result.Principal?.HasClaim(System.Security.Claims.ClaimTypes.GroupSid, "S-1-5-113") == true
+            && http.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool?>("Directory:UseLocalAccounts") == false)
+        {
+            context.Reject(Errors.AccessDenied, "A domain account is required.");
+            return;
+        }
         if (!result.None) return;
 
         await http.ChallengeAsync(NegotiateDefaults.AuthenticationScheme);

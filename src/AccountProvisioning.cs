@@ -181,7 +181,8 @@ public sealed class AccountProvisioning(
         if (member is null)
         {
             member = memberService.CreateMemberWithIdentity(
-                account.UserName, account.EffectiveEmail, account.DisplayName, Settings.MemberTypeAlias, isApproved: true);
+                string.IsNullOrEmpty(account.NormalizedUserName) ? account.UserName : account.NormalizedUserName,
+                account.EffectiveEmail, account.DisplayName, Settings.MemberTypeAlias, isApproved: true);
             memberService.Save(member);
             await ProvisionedMemberPassword.InitializeAsync(member, memberManager);
             logger.LogInformation("Created member {Username} from account {Account} via {Scheme}.", member.Username, account.AccountName, scheme);

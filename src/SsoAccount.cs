@@ -122,7 +122,7 @@ public sealed partial record SsoAccount(
         return DisallowedUserNameCharacters().Replace(folded, "");
     }
 
-    [GeneratedRegex("[^A-Za-z0-9\\-.+@]")]
+    [GeneratedRegex("[^A-Za-z0-9\\-._+@]")]
     private static partial Regex DisallowedUserNameCharacters();
 
     private static (string Domain, string UserName) SplitAccountName(string accountName)

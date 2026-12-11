@@ -53,16 +53,21 @@ public static class IdentityServerExtensions
                         autoLinkExternalAccount: settings.BackOfficeAutoLink.AutoLinkExternalAccount,
                         defaultUserGroups: settings.BackOfficeAutoLink.DefaultUserGroups,
                         defaultCulture: settings.BackOfficeAutoLink.DefaultCulture,
-                        allowManualLinking: settings.BackOfficeAutoLink.AllowManualLinking)
-                    {
-                        OnExternalLogin = (user, loginInfo) => AllowExternalLogin(builder.Services, user.Key, user.UserName, loginInfo),
-                    };
+                        allowManualLinking: settings.BackOfficeAutoLink.AllowManualLinking);
                 }));
             UseEmbeddedMetadata(builder, settings, settings.BackOfficeScheme);
             UseFallbackHandler(builder, settings.BackOfficeScheme);
-            AccountRetirementExtensions.Decorate<IBackOfficeSignInManager>(builder.Services, (provider, inner) =>
-                SsoSignInManagerGuardProxy<IBackOfficeSignInManager>.Create(
-                    inner, provider, provider.GetRequiredService<ILoggerFactory>().CreateLogger(LoggerName)));
+            builder.WithCollectionBuilder<GuardRegistration<IBackOfficeSignInManager>>();
+            builder.Services.AddOptions<BackOfficeExternalLoginProviderOptions>(settings.BackOfficeScheme)
+                .Configure<IHttpContextAccessor>((options, accessor) =>
+                {
+                    options.AutoLinkOptions!.OnAutoLinking = (account, login) =>
+                    {
+                        if (!account.HasIdentity && accessor.HttpContext is { } context) context.Items[login] = account;
+                    };
+                    options.AutoLinkOptions.OnExternalLogin = (user, login) =>
+                        AllowExternalLogin(accessor, user.Key, user.UserName, login, user);
+                });
         }
 
         if (settings.MemberEnabled)
@@ -82,31 +87,57 @@ public static class IdentityServerExtensions
                         defaultMemberGroups: settings.MemberAutoLink.DefaultMemberGroups)
                     {
                         ExternalOnly = settings.MemberAutoLink.ExternalOnly,
-                        OnExternalLogin = (member, loginInfo) => AllowExternalLogin(builder.Services, member.Key, member.UserName, loginInfo),
                     };
                 }));
             UseEmbeddedMetadata(builder, settings, settings.MemberScheme);
             UseFallbackHandler(builder, settings.MemberScheme);
-            AccountRetirementExtensions.Decorate<IMemberSignInManager>(builder.Services, (provider, inner) =>
-                SsoSignInManagerGuardProxy<IMemberSignInManager>.Create(
-                    inner, provider, provider.GetRequiredService<ILoggerFactory>().CreateLogger(LoggerName)));
+            builder.WithCollectionBuilder<GuardRegistration<IMemberSignInManager>>();
+            builder.Services.AddOptions<MemberExternalLoginProviderOptions>(settings.MemberScheme)
+                .Configure<IHttpContextAccessor>((options, accessor) =>
+                {
+                    options.AutoLinkOptions!.OnAutoLinking = (account, login) =>
+                    {
+                        if (!account.HasIdentity && accessor.HttpContext is { } context) context.Items[login] = account;
+                    };
+                    options.AutoLinkOptions.OnExternalLogin = (member, login) =>
+                        AllowExternalLogin(accessor, member.Key, member.UserName, login, member);
+                });
         }
 
         return builder;
     }
 
-    private static readonly HttpContextAccessor AmbientHttpContext = new();
+    private sealed class GuardRegistration<TManager> : Umbraco.Cms.Core.Composing.ICollectionBuilder where TManager : class
+    {
+        public void RegisterWith(IServiceCollection services) =>
+            AccountRetirementExtensions.Decorate<TManager>(services, (provider, inner) =>
+                SsoSignInManagerGuardProxy<TManager>.Create(inner, provider,
+                    provider.GetRequiredService<ILoggerFactory>().CreateLogger(LoggerName)));
+    }
 
-    private static bool AllowExternalLogin(IServiceCollection _, Guid accountKey, string? userName, Microsoft.AspNetCore.Identity.ExternalLoginInfo loginInfo)
+    // OnExternalLogin runs after creation. Only the account observed before persistence in this
+    // same login may bypass the requirement for a pre-existing provider link.
+    private static bool AllowExternalLogin(IHttpContextAccessor accessor, Guid accountKey, string? userName,
+        Microsoft.AspNetCore.Identity.ExternalLoginInfo loginInfo, object account)
     {
         if (AccountRetirement.IsRetired(userName))
             return false;
-        return AmbientHttpContext.HttpContext?.RequestServices is not { } requestServices
-            || SsoExternalLoginGuard.AllowAutoLinkedAccount(requestServices, accountKey, userName, loginInfo);
+        return accessor.HttpContext is { } context
+            && SsoExternalLoginGuard.AllowAutoLinkedAccount(context.RequestServices, accountKey, userName, loginInfo,
+                ReferenceEquals(context.Items[loginInfo], account));
     }
 
     private static void UseFallbackHandler(IUmbracoBuilder builder, string scheme)
     {
+        builder.Services.AddOptions<OpenIdConnectOptions>(scheme)
+            .Configure<Umbraco.Cms.Core.Hosting.IHostingEnvironment>((options, hosting) =>
+            {
+                var mount = hosting.ApplicationVirtualPath.Trim('/');
+                if (mount.Length == 0) return;
+                var path = new PathString("/" + mount).Add(options.CallbackPath).ToUriComponent();
+                options.CorrelationCookie.Path = path;
+                options.NonceCookie.Path = path;
+            });
         // Keep the framework's OpenID Connect option setup and replace only our registered
         // handler. Its events cover callback failures, but not a failed discovery challenge.
         builder.Services.TryAddTransient<IdentityServerLoginHandler>();
@@ -201,8 +232,26 @@ public static class IdentityServerExtensions
         var status = "unauthorized";
         var services = context.HttpContext.RequestServices;
         var settings = services.GetRequiredService<IOptions<AccountsSettings>>().Value;
+        var embedded = services.GetRequiredService<IOptions<IdentityServerSettings>>().Value.UsesEmbeddedIdentityServer;
+        if (refusal is null && context.Principal is not null && embedded
+            && services.GetRequiredService<IConfiguration>().GetValue<bool?>("Directory:UseLocalAccounts") == false)
+        {
+            var account = SsoAccount.FromPrincipal(context.Principal);
+            if (!account.IsDomainAccount || account.Email?.EndsWith("@localhost", StringComparison.OrdinalIgnoreCase) == true)
+                refusal = "A domain account is required.";
+        }
         var source = backOffice ? settings.BackOfficeUsersManagedBy : settings.MembersManagedBy;
-        if (refusal is null && string.IsNullOrEmpty(manualLinkUserId) && source == AccountSource.ActiveDirectory)
+        // Local tokens use SID@localhost. Resolve the developer seed by its original username@localhost
+        // only for the Windows identity actually running this embedded server.
+        var developerSeed = false;
+        if (embedded && backOffice && settings.SeedCurrentWindowsUserAsAdministrator && OperatingSystem.IsWindows())
+        {
+            using var current = System.Security.Principal.WindowsIdentity.GetCurrent();
+            developerSeed = current.HasClaim(ClaimTypes.GroupSid, "S-1-5-113")
+                && current.User is { } sid && sid.Value == providerKey;
+        }
+        if (refusal is null && string.IsNullOrEmpty(manualLinkUserId)
+            && (source == AccountSource.ActiveDirectory || developerSeed))
         {
             if (context.Principal is null || string.IsNullOrWhiteSpace(providerKey))
                 refusal = "The identity server did not identify a directory account.";

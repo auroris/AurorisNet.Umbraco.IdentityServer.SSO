@@ -43,6 +43,9 @@ internal static class SsoExternalLoginGuard
     internal static bool IsGuardedScheme(IServiceProvider services, string? scheme) =>
         !string.IsNullOrWhiteSpace(scheme) && GetKnownSchemes(services).Contains(scheme);
 
+    private static bool LinkByName(IServiceProvider services) =>
+        services.GetService<Microsoft.Extensions.Options.IOptions<AccountsSettings>>()?.Value.LinkByUserNameOnFirstSignIn ?? true;
+
     internal static async Task<string?> GetRefusalReasonAsync(
         IServiceProvider services,
         string scheme,
@@ -110,6 +113,7 @@ internal static class SsoExternalLoginGuard
         }
 
         // 4. Unlinked (scheme, providerKey): check any existing account that Umbraco could auto-link by email or username.
+        const string unlinked = "This account must be linked to its Windows identity by an administrator.";
         var email = principal?.FindFirst(ClaimTypes.Email)?.Value ?? principal?.FindFirst("email")?.Value;
         if (!string.IsNullOrWhiteSpace(email))
         {
@@ -119,9 +123,16 @@ internal static class SsoExternalLoginGuard
                     return RetiredMessage;
                 if (await HasConflictingProviderKeyAsync(services, externalLogins, isBackOffice, candidateKey, knownSchemes, providerKey))
                     return ConflictMessage(candidateUserName);
+                if (!LinkByName(services)) return unlinked;
             }
         }
 
+        if (!LinkByName(services) && principal is not null && principal.HasClaim(c => c.Type is ClaimTypes.NameIdentifier or "sub"))
+        {
+            foreach (var name in SsoAccount.FromPrincipal(principal).UserNameCandidates)
+                if (await FindAccountByUsernameAsync(services, isBackOffice, name) is not null)
+                    return unlinked;
+        }
         return null;
     }
 
@@ -129,14 +140,20 @@ internal static class SsoExternalLoginGuard
         IServiceProvider services,
         Guid accountKey,
         string? accountUserName,
-        ExternalLoginInfo loginInfo)
+        ExternalLoginInfo loginInfo,
+        bool creating = false)
     {
         if (AccountRetirement.IsRetired(accountUserName))
             return false;
 
         var knownSchemes = GetKnownSchemes(services, loginInfo.LoginProvider);
         var externalLogins = services.GetRequiredService<IExternalLoginWithKeyService>();
-        return !externalLogins.GetExternalLogins(accountKey).Any(login =>
+        var logins = externalLogins.GetExternalLogins(accountKey).ToArray();
+        if (!LinkByName(services) && !creating
+            && !logins.Any(login => string.Equals(login.LoginProvider, loginInfo.LoginProvider, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(login.ProviderKey, loginInfo.ProviderKey, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        return !logins.Any(login =>
             knownSchemes.Contains(login.LoginProvider)
             && !string.Equals(login.ProviderKey, loginInfo.ProviderKey, StringComparison.OrdinalIgnoreCase));
     }
