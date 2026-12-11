@@ -82,6 +82,7 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
             Assert.Equal(EmbeddedServerSite.SiteClientId, options.ClientId);
             Assert.Null(options.Authority);
             Assert.IsType<EmbeddedIdentityServerConfigurationManager>(options.ConfigurationManager);
+            Assert.IsType<EmbeddedIdentityServerBackchannelHandler>(options.BackchannelHttpHandler);
             Assert.Equal("/signin-oidc/" + audience, options.CallbackPath.Value);
             Assert.Equal(OpenIdConnectResponseType.Code, options.ResponseType);
             Assert.Equal(OpenIdConnectResponseMode.Query, options.ResponseMode);
@@ -204,6 +205,88 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
         Assert.Equal(HttpStatusCode.BadRequest, replay.StatusCode);
         var refusal = await replay.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
         Assert.Equal("invalid_grant", JsonDocument.Parse(refusal).RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Token_exchange_succeeds_in_process_even_with_an_unreachable_Host_header_without_outbound_connections()
+    {
+        // RFC 2606 reserves .invalid so DNS resolution always fails, and port 65530 has no listener:
+        // any attempt to open an outbound HTTP socket to Request.Host would throw HttpRequestException.
+        const string unreachableHost = "unreachable-sso-host.invalid:65530";
+        var memberOptions = Site.Services.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>().Get(DomainMembers);
+
+        // 1. Direct back-channel POST to the unreachable Host is answered in memory by EmbeddedIdentityServerHost.
+        using (var directTokenResponse = await memberOptions.Backchannel.PostAsync(
+            $"https://{unreachableHost}/connect/token",
+            new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["grant_type"] = "authorization_code",
+                ["client_id"] = EmbeddedServerSite.SiteClientId,
+                ["code"] = "non-existent-code",
+                ["redirect_uri"] = $"https://{unreachableHost}/signin-oidc/member",
+                ["code_verifier"] = "a-test-verifier-with-at-least-forty-three-characters-1234567",
+            }),
+            TestContext.Current.CancellationToken))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, directTokenResponse.StatusCode);
+            var payload = await directTokenResponse.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+            Assert.Equal("invalid_grant", JsonDocument.Parse(payload).RootElement.GetProperty("error").GetString());
+        }
+
+        // 2. Full end-to-end OIDC browser sign-in + in-process back-channel token redemption with an unreachable Host port.
+        // Allocate and immediately close a local TCP port so nothing listens on localhost:<closedPort>.
+        // The simulated browser routes its front-channel requests into Kestrel while sending Host: localhost:<closedPort>.
+        // Inside the server, OpenIdConnectHandler has no such routing, so redeeming the code at http://localhost:<closedPort>/connect/token
+        // would fail with Connection Refused if any outbound TCP socket were opened; it succeeds ONLY in memory.
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        int closedPort;
+        using (var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0))
+        {
+            probe.Start();
+            closedPort = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+        }
+        string closedHost = $"localhost:{closedPort}";
+
+        using var browserHandler = new SocketsHttpHandler
+        {
+            UseCookies = true,
+            AllowAutoRedirect = false,
+            Credentials = CredentialCache.DefaultCredentials,
+            ConnectCallback = async (_, ct) =>
+            {
+                var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+                await socket.ConnectAsync(IPAddress.Loopback, Site.Address.Port, ct);
+                return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+            },
+        };
+        using var browser = new HttpClient(browserHandler)
+        {
+            BaseAddress = new Uri($"http://{closedHost}"),
+            Timeout = TimeSpan.FromSeconds(60),
+        };
+
+        using var challengeResp = await browser.GetAsync(
+            "/umbraco/surface/MemberLogin/Login?provider=" + DomainMembers + "&returnUrl=%2Fprivate%2F",
+            TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Redirect, challengeResp.StatusCode);
+        var authorizeLocation = challengeResp.Headers.Location!;
+        Assert.Equal($"http://{closedHost}/connect/authorize", authorizeLocation.GetLeftPart(UriPartial.Path));
+
+        using var authorizeResp = await browser.GetAsync(authorizeLocation, TestContext.Current.CancellationToken);
+        var authorizeBody = await authorizeResp.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.True(authorizeResp.StatusCode == HttpStatusCode.Redirect,
+            $"Authorize answered {(int)authorizeResp.StatusCode}: {authorizeBody}");
+        var callbackLocation = authorizeResp.Headers.Location!;
+        Assert.Equal($"http://{closedHost}/signin-oidc/member", callbackLocation.GetLeftPart(UriPartial.Path));
+        Assert.NotEmpty(QueryHelpers.ParseQuery(callbackLocation.Query)["code"].ToString());
+
+        using var callbackResp = await browser.GetAsync(callbackLocation, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Redirect, callbackResp.StatusCode);
+        var afterOidc = callbackResp.Headers.Location!.ToString();
+        Assert.DoesNotContain(SsoRefusal.DeniedParameter, afterOidc, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

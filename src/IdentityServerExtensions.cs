@@ -52,10 +52,16 @@ public static class IdentityServerExtensions
                         autoLinkExternalAccount: settings.BackOfficeAutoLink.AutoLinkExternalAccount,
                         defaultUserGroups: settings.BackOfficeAutoLink.DefaultUserGroups,
                         defaultCulture: settings.BackOfficeAutoLink.DefaultCulture,
-                        allowManualLinking: settings.BackOfficeAutoLink.AllowManualLinking);
+                        allowManualLinking: settings.BackOfficeAutoLink.AllowManualLinking)
+                    {
+                        OnExternalLogin = (user, loginInfo) => AllowExternalLogin(builder.Services, user.Key, user.UserName, loginInfo),
+                    };
                 }));
             UseEmbeddedMetadata(builder, settings, settings.BackOfficeScheme);
             UseFallbackHandler(builder, settings.BackOfficeScheme);
+            AccountRetirementExtensions.Decorate<IBackOfficeSignInManager>(builder.Services, (provider, inner) =>
+                SsoSignInManagerGuardProxy<IBackOfficeSignInManager>.Create(
+                    inner, provider, provider.GetRequiredService<ILoggerFactory>().CreateLogger(LoggerName)));
         }
 
         if (settings.MemberEnabled)
@@ -75,13 +81,27 @@ public static class IdentityServerExtensions
                         defaultMemberGroups: settings.MemberAutoLink.DefaultMemberGroups)
                     {
                         ExternalOnly = settings.MemberAutoLink.ExternalOnly,
+                        OnExternalLogin = (member, loginInfo) => AllowExternalLogin(builder.Services, member.Key, member.UserName, loginInfo),
                     };
                 }));
             UseEmbeddedMetadata(builder, settings, settings.MemberScheme);
             UseFallbackHandler(builder, settings.MemberScheme);
+            AccountRetirementExtensions.Decorate<IMemberSignInManager>(builder.Services, (provider, inner) =>
+                SsoSignInManagerGuardProxy<IMemberSignInManager>.Create(
+                    inner, provider, provider.GetRequiredService<ILoggerFactory>().CreateLogger(LoggerName)));
         }
 
         return builder;
+    }
+
+    private static readonly HttpContextAccessor AmbientHttpContext = new();
+
+    private static bool AllowExternalLogin(IServiceCollection _, Guid accountKey, string? userName, Microsoft.AspNetCore.Identity.ExternalLoginInfo loginInfo)
+    {
+        if (AccountRetirement.IsRetired(userName))
+            return false;
+        return AmbientHttpContext.HttpContext?.RequestServices is not { } requestServices
+            || SsoExternalLoginGuard.AllowAutoLinkedAccount(requestServices, accountKey, userName, loginInfo);
     }
 
     private static void UseFallbackHandler(IUmbracoBuilder builder, string scheme)
@@ -96,14 +116,21 @@ public static class IdentityServerExtensions
     /// <summary>
     /// With the embedded identity server there is no authority to point the handler at: its
     /// metadata is resolved per request from the server in this process (see
-    /// <see cref="EmbeddedIdentityServerConfigurationManager"/>), so neither <c>Authority</c> nor
-    /// <c>MetadataAddress</c> is set and <c>RequireHttpsMetadata</c> has nothing to check.
+    /// <see cref="EmbeddedIdentityServerConfigurationManager"/>) and its back-channel calls are
+    /// dispatched directly to <see cref="EmbeddedIdentityServerHost"/> in memory, so neither
+    /// <c>Authority</c> nor <c>MetadataAddress</c> is set, <c>RequireHttpsMetadata</c> has nothing
+    /// to check, and no outbound socket is ever opened to the request's <c>Host</c> header.
     /// </summary>
     private static void UseEmbeddedMetadata(IUmbracoBuilder builder, IdentityServerSettings settings, string scheme)
     {
         if (!settings.UsesEmbeddedIdentityServer) return;
         builder.Services.AddOptions<OpenIdConnectOptions>(scheme)
-            .Configure<EmbeddedIdentityServerConfigurationManager>((options, metadata) => options.ConfigurationManager = metadata);
+            .Configure<EmbeddedIdentityServerConfigurationManager, EmbeddedIdentityServerHost, IHttpContextAccessor, IServiceProvider>(
+                (options, metadata, server, httpContextAccessor, rootServices) =>
+                {
+                    options.ConfigurationManager = metadata;
+                    options.BackchannelHttpHandler = new EmbeddedIdentityServerBackchannelHandler(server, httpContextAccessor, rootServices);
+                });
     }
 
     private static void Configure(OpenIdConnectOptions options, IdentityServerSettings settings, string audience)
@@ -145,14 +172,44 @@ public static class IdentityServerExtensions
         };
         // Also map a name returned only by the optional userinfo endpoint.
         options.ClaimActions.MapUniqueJsonKey(ClaimTypes.Name, "name");
-        if (settings.AcceptAnyServerCertificate)
+        if (!settings.UsesEmbeddedIdentityServer && settings.AcceptAnyServerCertificate)
         {
             options.BackchannelHttpHandler = new HttpClientHandler
             {
                 ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator,
             };
         }
+        options.Events.OnTicketReceived = OnTicketReceivedAsync;
         options.Events.OnRemoteFailure = OnRemoteFailureAsync;
+    }
+
+    private static async Task OnTicketReceivedAsync(TicketReceivedContext context)
+    {
+        var providerKey = context.Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value
+            ?? context.Principal?.FindFirst("sub")?.Value;
+        string? manualLinkUserId = null;
+        context.Properties?.Items.TryGetValue("XsrfId", out manualLinkUserId);
+
+        var refusal = await SsoExternalLoginGuard.GetRefusalReasonAsync(
+            context.HttpContext.RequestServices,
+            context.Scheme.Name,
+            providerKey,
+            context.Principal,
+            manualLinkUserId);
+
+        if (refusal is null)
+            return;
+
+        var logger = context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(LoggerName);
+        logger.LogWarning("Identity server sign-in via {Scheme} refused: {Reason}", context.Scheme.Name, refusal);
+        context.HandleResponse();
+        await SsoRefusal.WriteAsync(
+            context.HttpContext,
+            context.Scheme.Name,
+            context.Scheme.DisplayName ?? "Identity server",
+            context.Properties,
+            refusal,
+            "unauthorized");
     }
 
     /// <summary>Shows protocol failures (an identity server error, a lost correlation cookie) the same way as a refusal.</summary>

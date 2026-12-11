@@ -24,8 +24,8 @@ namespace IdentityServer.Sso;
 /// own address. That address comes from the Host header, which a caller controls: fetching it would
 /// let anyone who sends a forged Host header point this site at an identity server of their own,
 /// with keys of their own, and sign in as anybody. The signing keys come from the server's options
-/// instead, so only tokens this process signed are accepted. The code is still redeemed over HTTP,
-/// a loopback call from the site to its own token endpoint, which IIS bindings and DNS must allow.
+/// instead, so only tokens this process signed are accepted. Token exchange also runs in process
+/// against <see cref="EmbeddedIdentityServerHost"/>, so no outbound socket is opened to the Host header.
 /// </para>
 /// </remarks>
 public sealed class EmbeddedIdentityServerConfigurationManager(
