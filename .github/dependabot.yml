@@ -13,6 +13,11 @@ updates:
       interval: weekly
       day: wednesday
     ignore:
+      # Patch and minor updates only. A new major version is rarely compatible (a package's next major usually needs the
+      # next .NET), so it waits for a deliberate upgrade.
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
       - dependency-name: "Umbraco.*"
       # These packages follow the .NET version the projects target, so a new major version waits for that upgrade.
       - dependency-name: "Microsoft.Extensions.*"
