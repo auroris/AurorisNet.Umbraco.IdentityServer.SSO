@@ -216,8 +216,8 @@ public static class IdentityServerExtensions
     private static async Task OnRemoteFailureAsync(RemoteFailureContext context)
     {
         var logger = context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(LoggerName);
-        var reason = context.Failure?.Message ?? "The identity server did not complete the sign-in.";
-        logger.LogWarning(context.Failure, "Identity server sign-in via {Scheme} failed: {Reason}", context.Scheme.Name, reason);
+        const string reason = "The identity server did not complete the sign-in.";
+        logger.LogWarning(context.Failure, "Identity server sign-in via {Scheme} failed.", context.Scheme.Name);
         context.HandleResponse();
         await SsoRefusal.WriteAsync(context.HttpContext, context.Scheme.Name, context.Scheme.DisplayName ?? "Identity server", context.Properties, reason, "failed");
     }
