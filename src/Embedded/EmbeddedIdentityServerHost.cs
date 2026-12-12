@@ -60,20 +60,13 @@ public sealed class EmbeddedIdentityServerHost : IDisposable, IAsyncDisposable
 
         // Use the core's protocol registration directly: its full UseIdentityServer pipeline also
         // protects application routes, which belong to Umbraco here. No server code is copied.
-        global::IdentityServer.IdentityServer.Add(collection, coreConfiguration);
+        global::IdentityServer.IdentityServer.Add<EmbeddedClientRules>(collection, coreConfiguration);
         collection.AddOpenIddict().AddServer(options =>
         {
             // The standalone server accepts clients and callback hosts from its configuration.
             // This host retains exact callbacks, mandatory PKCE and the same-origin site client.
             options.Configure(server =>
             {
-                var clientHandlers = server.Handlers.Where(handler => handler.Type == OpenIddictServerHandlerType.Custom
-                    && (handler.ContextType == typeof(OpenIddictServerEvents.ValidateAuthorizationRequestContext)
-                        || handler.ContextType == typeof(OpenIddictServerEvents.ValidateTokenRequestContext))).ToArray();
-                if (clientHandlers.Count(handler => handler.ContextType == typeof(OpenIddictServerEvents.ValidateAuthorizationRequestContext)) != 1
-                    || clientHandlers.Count(handler => handler.ContextType == typeof(OpenIddictServerEvents.ValidateTokenRequestContext)) != 1)
-                    throw new InvalidOperationException("IdentityServer.Core's client validation handlers changed. Review the embedded client adapter before using this version.");
-                foreach (var handler in clientHandlers) server.Handlers.Remove(handler);
                 server.GrantTypes.Clear();
                 server.GrantTypes.Add(GrantTypes.AuthorizationCode);
                 server.ResponseTypes.Clear();
@@ -82,10 +75,6 @@ public sealed class EmbeddedIdentityServerHost : IDisposable, IAsyncDisposable
                     ClaimTypes.GivenName, ClaimTypes.Surname, ClaimTypes.Email, ClaimTypes.Role, ClaimTypes.HomePhone]);
             });
             options.RequireProofKeyForCodeExchange();
-            options.AddEventHandler<OpenIddictServerEvents.ValidateAuthorizationRequestContext>(handler =>
-                handler.UseSingletonHandler<EmbeddedClientRules>());
-            options.AddEventHandler<OpenIddictServerEvents.ValidateTokenRequestContext>(handler =>
-                handler.UseSingletonHandler<EmbeddedClientRules>());
             options.AddEventHandler<OpenIddictServerEvents.HandleAuthorizationRequestContext>(handler =>
                 handler.UseSingletonHandler<EmbeddedWindowsSignInFallback>().SetOrder(int.MinValue + 100_000));
         });
