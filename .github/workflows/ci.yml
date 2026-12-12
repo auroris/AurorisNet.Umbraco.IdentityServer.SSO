@@ -18,7 +18,7 @@ defaults:
     shell: pwsh
 
 env:
-  RestoreAdditionalProjectSources: ${{ vars.AURORIS_DEPENDENCY_SOURCE }}
+  RestoreAdditionalProjectSources: ${{ vars.AURORIS_DEPENDENCY_SOURCE || format('{0}/artifacts/dependencies', github.workspace) }}
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   DOTNET_NOLOGO: '1'
   TESTINGPLATFORM_TELEMETRY_OPTOUT: '1'
@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 30
     env:
       ContinuousIntegrationBuild: 'true'
-      # Build against the published IdentityServer package, which the package then depends on, instead of a sibling checkout.
+      # Exercise the same NuGet contract as the release build.
       UseIdentityServerSource: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,6 +41,15 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
+
+      - name: Stage the embedded server until the client validation API ships
+        if: vars.AURORIS_DEPENDENCY_SOURCE == ''
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          git clone --no-checkout https://github.com/auroris/AurorisNet.IdentityServer.git ../AurorisNet.IdentityServer
+          git -C ../AurorisNet.IdentityServer checkout --detach d45ad6441a811fb56a29375cfeab4d585761bb45
+          ./scripts/Stage-Dependencies.ps1
 
       - name: Test
         run: dotnet test --project tests/IdentityServer.Sso.Tests -c Release

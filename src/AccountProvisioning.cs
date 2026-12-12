@@ -60,7 +60,6 @@ public sealed class AccountProvisioning(
     IMemberService memberService,
     IMemberManager memberManager,
     IMemberGroupService memberGroupService,
-    IEntityService entityService,
     IExternalLoginWithKeyService externalLogins,
     ICoreScopeProvider scopeProvider,
     SsoProviderCatalog providers,
@@ -150,7 +149,7 @@ public sealed class AccountProvisioning(
         var match = await FindAccountAsync<IMember>(
             account,
             LinkSchemes(scheme, provider => provider.MemberScheme, LegacyWindowsLoginSchemes.Member),
-            key => Task.FromResult(FindMember(key)),
+            key => Task.FromResult(memberService.GetById(key)),
             memberService.GetByEmail,
             memberService.GetByUsername,
             security.Value.MemberDefaultLockoutTimeInMinutes);
@@ -283,13 +282,6 @@ public sealed class AccountProvisioning(
     /// </summary>
     private IEnumerable<string> LinkSchemes(string current, Func<SsoProvider, string> schemeOf, string windowsScheme)
         => providers.All.Select(schemeOf).Prepend(current).Append(windowsScheme).Distinct(StringComparer.Ordinal);
-
-    private IMember? FindMember(Guid key)
-    {
-        // The member service has no lookup by key; the entity service maps the key to the integer id.
-        var id = entityService.GetId(key, UmbracoObjectTypes.Member);
-        return id.Success ? memberService.GetById(id.Result) : null;
-    }
 
     /// <summary>Umbraco's own lockout rule: locked until the last lockout plus the configured minutes, or for good without a date.</summary>
     private static bool IsLockedOut(IMembershipUser account, int lockoutMinutes)

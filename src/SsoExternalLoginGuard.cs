@@ -4,7 +4,6 @@ using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Identity;
-using Umbraco.Cms.Core.Models;
 using Umbraco.Cms.Core.Security;
 using Umbraco.Cms.Core.Services;
 
@@ -254,13 +253,11 @@ internal static class SsoExternalLoginGuard
             return null;
         }
 
-        var entityService = services.GetRequiredService<IEntityService>();
-        var id = entityService.GetId(key, UmbracoObjectTypes.Member);
-        if (id.Success && services.GetRequiredService<IMemberService>().GetById(id.Result) is { } member)
+        if (services.GetRequiredService<IMemberService>().GetById(key) is { } member)
             return (member.Key, member.Username);
 
         if (services.GetService<IMemberManager>() is { } memberManager
-            && await FindMemberIdentityUserAsync(services, memberManager, key) is { } identityMember)
+            && await memberManager.FindByIdAsync(key.ToString()) is { } identityMember)
             return (identityMember.Key, identityMember.UserName);
 
         return null;
@@ -367,14 +364,8 @@ internal static class SsoExternalLoginGuard
     {
         if (await memberManager.FindByIdAsync(key.ToString()) is { } byKey)
             return byKey;
-        var entityService = services.GetService<IEntityService>();
-        if (entityService is not null)
-        {
-            var id = entityService.GetId(key, UmbracoObjectTypes.Member);
-            if (id.Success && await memberManager.FindByIdAsync(id.Result.ToString()) is { } byId)
-                return byId;
-        }
-        return null;
+        var member = services.GetService<IMemberService>()?.GetById(key);
+        return member is null ? null : await memberManager.FindByIdAsync(member.Id.ToString(CultureInfo.InvariantCulture));
     }
 }
 
