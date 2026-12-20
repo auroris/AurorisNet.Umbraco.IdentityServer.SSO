@@ -54,6 +54,10 @@ Changes apply on restart except `Accounts:RetireDeletedUsers` and `Accounts:Reti
 | `ActiveDirectoryGroupPattern` | unset | Regex selecting Umbraco groups managed in `ActiveDirectory` mode (unset manages all groups). |
 | `LinkByUserNameOnFirstSignIn` | `true` | Allows `AccountProvisioning` to claim unlinked accounts by email/username. |
 
+### `Directory:UseLocalAccounts`
+
+This setting belongs to the Directory package, and sign-in through the embedded server follows it too. Set to `false`, only domain accounts sign in: the embedded server refuses a local machine account at `/connect/authorize`, and the site's callback refuses an account that is not a domain account, or that carries the `@localhost` address the server gives an account without a directory email, with "A domain account is required." Unset or `true` admits local accounts. An external server is not affected.
+
 ## Sign-in flows
 
 - Uses OIDC authorization code flow with `GET` callbacks and `SameSite=Lax` cookies (`Secure` over HTTPS). Umbraco stores `sub` (Windows SID for the embedded server) as the external login key.

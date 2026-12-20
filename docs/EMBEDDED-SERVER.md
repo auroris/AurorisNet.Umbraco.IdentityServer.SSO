@@ -92,6 +92,10 @@ when:
 to case. The server expands no nested groups, and local machine accounts carry no roles.
 Narrow `Groups` to keep tokens small.
 
+Local machine accounts sign in like domain accounts unless `Directory:UseLocalAccounts` is
+`false`. Then the server refuses them with `access_denied`, and the site's callback refuses
+any account that is not a domain account.
+
 ## Keys
 
 The server stores 2048-bit RSA signing and encryption keys as `signing-key.bin` and
