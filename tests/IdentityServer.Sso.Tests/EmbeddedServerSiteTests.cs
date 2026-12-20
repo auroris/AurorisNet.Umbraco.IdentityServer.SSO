@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.WebUtilities;
@@ -62,7 +63,7 @@ public sealed class EmbeddedServerSite : IAsyncLifetime
 }
 
 [Collection(nameof(SiteCollection))]
-public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClassFixture<EmbeddedServerSite>
+public sealed partial class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClassFixture<EmbeddedServerSite>
 {
     private const string Domain = "Umbraco.Domain";
     private const string DomainMembers = "UmbracoMembers.Domain";
@@ -129,6 +130,11 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
             Assert.Equal(OpenIdConnectResponseType.Code, options.ResponseType);
             Assert.Equal(OpenIdConnectResponseMode.Query, options.ResponseMode);
             Assert.Equal(SameSiteMode.Lax, options.CorrelationCookie.SameSite);
+            Assert.Equal(SameSiteMode.Lax, options.NonceCookie.SameSite);
+            // Lax cookies that follow the request's scheme work over plain HTTP and stay Secure over HTTPS.
+            Assert.Equal(CookieSecurePolicy.SameAsRequest, options.CorrelationCookie.SecurePolicy);
+            Assert.Equal(CookieSecurePolicy.SameAsRequest, options.NonceCookie.SecurePolicy);
+            Assert.False(options.SaveTokens);
             Assert.Equal(["email", "openid", "profile", "roles"], options.Scope.Order(StringComparer.Ordinal));
         }
 
@@ -212,6 +218,55 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
     }
 
     [Fact]
+    public async Task The_page_that_invites_Windows_sign_in_carries_the_request_on_to_local_sign_in_unchanged()
+    {
+        // The page repeats the whole request in its markup, so a value written to break out of an attribute must not.
+        const string state = "\"><script>alert(1)</script>&next=<x>";
+        using var client = Site.CreateClient();
+        using var challenge = await client.GetAsync(
+            AuthorizationUrl(EmbeddedServerSite.ClientId, EmbeddedServerSite.RedirectUri, state: state), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Unauthorized, challenge.StatusCode);
+        Assert.Equal("no-store", challenge.Headers.CacheControl?.ToString());
+        var body = await challenge.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("<script", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("&amp;" + SsoLoginUrls.LocalParameter + "=1", body);
+
+        // The link a person follows when the browser sends no Windows credentials is the same request, marked so that
+        // the server answers the client instead of inviting Windows sign-in again.
+        var link = Regex.Match(body, "<a href=\"([^\"]*)\"");
+        Assert.True(link.Success, body);
+        var target = new Uri(Site.Address, WebUtility.HtmlDecode(link.Groups[1].Value));
+        Assert.Equal("/connect/authorize", target.AbsolutePath);
+        var query = QueryHelpers.ParseQuery(target.Query);
+        Assert.Equal(new[] { "1" }, query[SsoLoginUrls.LocalParameter].ToArray());
+        Assert.Equal(state, query["state"].ToString());
+        Assert.Equal(EmbeddedServerSite.ClientId, query["client_id"].ToString());
+        Assert.Equal(EmbeddedServerSite.RedirectUri, query["redirect_uri"].ToString());
+        Assert.Equal("S256", query["code_challenge_method"].ToString());
+        Assert.NotEmpty(query["code_challenge"].ToString());
+    }
+
+    [Theory]
+    [InlineData("backoffice", "/umbraco/logout")]
+    [InlineData("member", "/")]
+    public async Task A_callback_the_identity_server_did_not_complete_returns_to_sign_in_with_a_reason_and_no_detail(string audience, string page)
+    {
+        using var client = Site.CreateClient();
+        using var response = await client.GetAsync(
+            $"/signin-oidc/{audience}?error=access_denied&error_description=internal-detail&state=not-a-state-this-site-issued",
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var location = new Uri(Site.Address, response.Headers.Location!);
+        Assert.Equal(page, location.AbsolutePath);
+        var query = QueryHelpers.ParseQuery(location.Query);
+        Assert.Equal("The identity server did not complete the sign-in.", query[SsoRefusal.DeniedParameter].ToString());
+        Assert.DoesNotContain("internal-detail", location.Query);
+        // A member returns to the password form, so the page does not start single sign-on again.
+        Assert.Equal(audience == "member", query.ContainsKey(SsoLoginUrls.LocalParameter));
+    }
+
+    [Fact]
     public async Task A_registered_client_gets_tokens_for_the_current_Windows_user_once()
     {
         // Negotiate falls back to NTLM on the loopback address, so the current Windows account signs in without
@@ -234,6 +289,27 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
             ["grant_type"] = "authorization_code", ["code"] = code, ["redirect_uri"] = EmbeddedServerSite.RedirectUri,
             ["client_id"] = EmbeddedServerSite.ClientId, ["client_secret"] = EmbeddedServerSite.ClientSecret, ["code_verifier"] = verifier,
         };
+        async Task<string?> RefusedAsync(Action<Dictionary<string, string>> change)
+        {
+            var changed = new Dictionary<string, string>(exchange);
+            change(changed);
+            using var refused = await client.PostAsync("/connect/token", new FormUrlEncodedContent(changed), TestContext.Current.CancellationToken);
+            var answer = await refused.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+            Assert.False(refused.IsSuccessStatusCode, answer);
+            return JsonDocument.Parse(answer).RootElement.GetProperty("error").GetString();
+        }
+
+        // A client registered with a secret gets nothing without it, or with another one.
+        Assert.Equal("invalid_client", await RefusedAsync(request => request.Remove("client_secret")));
+        Assert.Equal("invalid_client", await RefusedAsync(request => request["client_secret"] = EmbeddedServerSite.ClientSecret + "-almost"));
+        // The site's own client has no secret, and a code issued to another client is not its to redeem.
+        Assert.Equal("invalid_grant", await RefusedAsync(request =>
+        {
+            request["client_id"] = EmbeddedServerSite.SiteClientId;
+            request.Remove("client_secret");
+        }));
+
+        // None of the refused attempts used the code up: the client it was issued to still redeems it.
         using var token = await client.PostAsync("/connect/token", new FormUrlEncodedContent(exchange), TestContext.Current.CancellationToken);
         var json = await token.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
         Assert.True(token.IsSuccessStatusCode, json);
@@ -428,14 +504,28 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
 
         // Deleting the user who is linked keeps the row with its name and frees the username and email.
         var userService = Assert.IsType<RetiringUserService>(Site.Services.GetRequiredService<IUserService>());
+        var stamp = (await userService.GetAsync(user.Key))!.SecurityStamp;
         Assert.Equal(UserOperationStatus.Success, await userService.DeleteAsync(Constants.Security.SuperUserKey, user.Key));
         var retired = (await userService.GetAsync(user.Key))!;
         Assert.Equal(first, retired.Username);
         Assert.Equal($"{first}@{AccountRetirement.RetiredEmailDomain}", retired.Email);
         Assert.False(retired.IsApproved);
         Assert.Equal("Test User", retired.Name);
+        Assert.Null(userService.GetByUsername("test.user"));
+        Assert.Null(userService.GetByEmail("test.user@example.invalid"));
+        // A new security stamp ends the sessions the person still has.
+        Assert.False(string.IsNullOrEmpty(retired.SecurityStamp));
+        Assert.NotEqual(stamp, retired.SecurityStamp);
+        // The link stays, so that Umbraco finds the disabled account instead of making a new one for the identity.
+        Assert.Equal([first], Site.Services.GetRequiredService<IExternalLoginWithKeyService>().GetExternalLogins(user.Key).Select(login => login.ProviderKey));
         Assert.Equal(ProvisioningResult.Unauthorized("This account has been retired."),
             await Site.ProvisionAsync(p => p.ProvisionBackOfficeAsync(Account(first, "DOMAIN\\Test.User"), Domain)));
+
+        // The directory gives the name to a new person: an administrator creates the account again, and it is theirs.
+        var successor = await Site.CreateUserAsync("test.user", "test.user@example.invalid", "Test User");
+        Assert.NotEqual(user.Key, successor.Key);
+        Assert.Equal(ProvisioningResult.Ok, await Site.ProvisionAsync(p => p.ProvisionBackOfficeAsync(Account(other, "DOMAIN\\Test.User"), Domain)));
+        Assert.Equal([other], Site.Services.GetRequiredService<IExternalLoginWithKeyService>().GetExternalLogins(successor.Key).Select(login => login.ProviderKey));
 
         // A user who never signed in is deleted as Umbraco deletes it.
         var unused = await Site.CreateUserAsync("never.used", "never.used@example.invalid", "Never Used");
@@ -457,12 +547,24 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
             Assert.True((await editing.DeleteAsync(member.Key, Constants.Security.SuperUserKey)).Success);
         }
 
-        var retired = Site.Services.GetRequiredService<IMemberService>().GetById(member.Key);
+        var members = Site.Services.GetRequiredService<IMemberService>();
+        var retired = members.GetById(member.Key);
         Assert.NotNull(retired);
         Assert.Equal(sid, retired.Username);
+        Assert.Equal($"{sid}@{AccountRetirement.RetiredEmailDomain}", retired.Email);
         Assert.False(retired.IsApproved);
+        Assert.Equal("Member User", retired.Name);
+        // The old username and address are free for whoever the directory gives them to next.
+        Assert.Null(members.GetByUsername("member.user"));
+        Assert.Null(members.GetByEmail("member.user@example.invalid"));
+        Assert.Equal([sid], Site.Services.GetRequiredService<IExternalLoginWithKeyService>().GetExternalLogins(member.Key).Select(login => login.ProviderKey));
         Assert.Equal(ProvisioningResult.Unauthorized("This account has been retired."),
             await Site.ProvisionAsync(p => p.ProvisionMemberAsync(Account(sid, "DOMAIN\\Member.User"), DomainMembers)));
+
+        // A member created again under the old name belongs to whoever signs in to it first.
+        var successor = Site.CreateMember("member.user", "member.user@example.invalid", "Member User");
+        Assert.NotEqual(member.Key, successor.Key);
+        Assert.True((await Site.ProvisionAsync(p => p.ProvisionMemberAsync(Account("S-1-5-21-500-600-700-4004", "DOMAIN\\Member.User"), DomainMembers))).Allowed);
     }
 
     /// <summary>
@@ -508,6 +610,13 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
         }
     }
 
+    /// <summary>Stores a Windows identity as an account's external login, as the directory picker does when an administrator creates the account.</summary>
+    private async Task LinkAsync(Guid accountKey, string sid, params string[] schemes)
+    {
+        using var scope = Site.Services.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<AccountProvisioning>().LinkAsync(accountKey, sid, schemes);
+    }
+
     /// <summary>A sign-in as a provider presents it, with a domain account name such as <c>DOMAIN\Test.User</c>.</summary>
     private static SsoAccount Account(string sid, string accountName, string? email = null)
     {
@@ -515,14 +624,14 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
         return new SsoAccount(sid, accountName, userName, userName.Replace('.', ' '), email, null, null, true, []);
     }
 
-    private static string AuthorizationUrl(string clientId, string redirectUri, string? verifier = null)
+    private static string AuthorizationUrl(string clientId, string redirectUri, string? verifier = null, string state = "state-1")
         => "/connect/authorize" + QueryString.Create(new Dictionary<string, string?>
         {
             ["client_id"] = clientId,
             ["redirect_uri"] = redirectUri,
             ["response_type"] = "code",
             ["scope"] = "openid",
-            ["state"] = "state-1",
+            ["state"] = state,
             ["nonce"] = "nonce-1",
             ["code_challenge"] = Base64UrlEncoder.Encode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier ?? Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32))))),
             ["code_challenge_method"] = "S256",

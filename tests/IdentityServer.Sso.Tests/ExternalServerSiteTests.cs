@@ -45,6 +45,10 @@ public sealed class ExternalServerSiteTests
         Assert.Equal(typeof(IdentityServerLoginHandler), member.HandlerType);
         var options = site.Services.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>().Get("UmbracoMembers.Domain");
         Assert.Equal("https://idp.invalid", options.Authority);
+        // Left as configured, the site reads metadata over HTTPS only and checks the server's certificate itself.
+        Assert.True(options.RequireHttpsMetadata);
+        Assert.Null(options.BackchannelHttpHandler);
+        Assert.False(options.SaveTokens);
 
         // Nothing uses the embedded server, so it is left out and its paths fall through to Umbraco.
         Assert.False(site.Services.GetRequiredService<IOptions<EmbeddedIdentityServerSettings>>().Value.Enabled);
@@ -84,6 +88,24 @@ public sealed class ExternalServerSiteTests
             ["BackOfficeLogin:DefaultFlow"] = "IdentityServer",
         }, TestContext.Current.CancellationToken));
         Assert.Contains("BackOfficeLogin selects IdentityServer", error.ToString());
+    }
+
+    [Theory]
+    [InlineData("DefaultFlow", "2")]
+    [InlineData("DebugFlow", "99")]
+    public async Task A_login_flow_given_as_a_number_that_names_no_flow_stops_the_site_at_startup(string setting, string value)
+    {
+        // The configuration binder takes any number for a flow, 2 included, which was the removed Windows flow. Only the
+        // package's own check stands between such a value and a login screen that follows no flow.
+        var error = await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            await using var site = await TestSite.StartAsync(new Dictionary<string, string?>
+            {
+                ["IdentityServer:Enabled"] = "false",
+                ["BackOfficeLogin:" + setting] = value,
+            }, TestContext.Current.CancellationToken);
+        });
+        Assert.Contains("BackOfficeLogin flows must be Auto, Form, IdentityServer, or Debug", error.ToString());
     }
 
     [Fact]
@@ -163,6 +185,27 @@ public sealed class ExternalServerSiteTests
         }
         Assert.Equal([sid1], externalLogins.GetExternalLogins(memberA.Key).Select(l => l.ProviderKey));
         Assert.Empty(externalLogins.Find("UmbracoMembers.Domain", sid2));
+
+        // Deleting Member A in the backoffice retires it. Member A's own identity is then refused at the callback, and
+        // no new member takes the address that the retirement freed.
+        using (var scope = site.Services.CreateScope())
+        {
+            var editing = scope.ServiceProvider.GetRequiredService<IMemberEditingService>();
+            Assert.True((await editing.DeleteAsync(memberA.Key, Constants.Security.SuperUserKey)).Success);
+        }
+        Assert.Equal(sid1, memberService.GetById(memberA.Key)!.Username);
+        Assert.Null(memberService.GetByEmail(sharedMemberEmail));
+        authority.SetUser(sid1, "DOMAIN\\member.a", "Member A", sharedMemberEmail);
+        var retiredMemberResult = await RunOidcFlowAsync(
+            site,
+            authority,
+            "/umbraco/surface/MemberLogin/Login?provider=UmbracoMembers.Domain&returnUrl=%2Fwelcome%2F",
+            TestContext.Current.CancellationToken);
+        var retiredMemberQuery = QueryHelpers.ParseQuery(retiredMemberResult.FinalLocation.Query);
+        Assert.True(retiredMemberQuery.ContainsKey(SsoRefusal.DeniedParameter), retiredMemberResult.FinalLocation.ToString());
+        Assert.Contains("retired", retiredMemberQuery[SsoRefusal.DeniedParameter].ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Null(memberService.GetByEmail(sharedMemberEmail));
+        Assert.Equal([sid1], externalLogins.GetExternalLogins(memberA.Key).Select(l => l.ProviderKey));
 
         // ── 2. BackOffice Users: User A (SID-1) links shared.user@example.test; User B (SID-2) with the same email is refused ──
         string backOfficeVerifier = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32));
