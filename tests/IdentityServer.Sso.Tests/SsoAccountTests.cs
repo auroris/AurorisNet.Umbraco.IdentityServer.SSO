@@ -74,6 +74,24 @@ public sealed class SsoAccountTests
     }
 
     [Fact]
+    public void A_sign_in_without_any_name_is_named_by_its_SID_as_a_retired_account_is()
+    {
+        var account = SsoAccount.FromPrincipal(Principal(new Claim("sub", Sid), new Claim("email", "someone@example.test")));
+
+        Assert.Equal(Sid, account.AccountName);
+        Assert.Equal(Sid, account.UserName);
+        Assert.Equal(Sid, account.DisplayName);
+        Assert.False(account.IsDomainAccount);
+        // The username a new member would get is the SID, which is the name retirement gives an account. Account
+        // provisioning therefore makes no account for such a sign-in.
+        Assert.Equal(Sid, account.NormalizedUserName);
+        Assert.True(AccountRetirement.IsRetired(account.NormalizedUserName));
+        // A backoffice user is named by its address, which is no retired name, with or without an email claim.
+        Assert.False(AccountRetirement.IsRetired(account.EffectiveEmail));
+        Assert.False(AccountRetirement.IsRetired((account with { Email = null }).EffectiveEmail));
+    }
+
+    [Fact]
     public void A_principal_without_a_subject_is_refused()
     {
         var error = Assert.Throws<InvalidOperationException>(() => SsoAccount.FromPrincipal(Principal(

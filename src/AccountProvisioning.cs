@@ -40,7 +40,8 @@ public sealed record ProvisioningResult(bool Allowed, string? Reason = null, str
 /// to another SID: Active Directory may give a new person the username of someone it deleted, and
 /// that person must not inherit the old account. Retired accounts (<see cref="AccountRetirement"/>)
 /// and disabled or locked-out accounts are refused with a reason, which Umbraco's own sign-in
-/// would not give.
+/// would not give. No account is created under a username that reads as a retired account's,
+/// which is what a sign-in without any account name would get.
 /// </para>
 /// <para>
 /// Accounts created from the directory are linked to the SID when they are created
@@ -105,6 +106,8 @@ public sealed class AccountProvisioning(
         {
             if (groupKeys.Count == 0)
                 return ProvisioningResult.Unauthorized($"{account.AccountName} is not in any directory group that grants backoffice access.");
+            if (RefuseRetiredName(account, account.EffectiveEmail, scheme) is { } reserved)
+                return reserved;
 
             var created = await userService.CreateAsync(Constants.Security.SuperUserKey, new UserCreateModel
             {
@@ -174,14 +177,16 @@ public sealed class AccountProvisioning(
             .ToArray();
         if (member is null && groups.Length == 0)
             return ProvisioningResult.Unauthorized($"{account.AccountName} is not in any directory group that grants access to this site.");
+        var newUsername = string.IsNullOrEmpty(account.NormalizedUserName) ? account.UserName : account.NormalizedUserName;
+        if (member is null && RefuseRetiredName(account, newUsername, scheme) is { } reserved)
+            return reserved;
 
         // Creation, its local password, group membership and SID link succeed together.
         using var scope = scopeProvider.CreateCoreScope();
         if (member is null)
         {
             member = memberService.CreateMemberWithIdentity(
-                string.IsNullOrEmpty(account.NormalizedUserName) ? account.UserName : account.NormalizedUserName,
-                account.EffectiveEmail, account.DisplayName, Settings.MemberTypeAlias, isApproved: true);
+                newUsername, account.EffectiveEmail, account.DisplayName, Settings.MemberTypeAlias, isApproved: true);
             memberService.Save(member);
             await ProvisionedMemberPassword.InitializeAsync(member, memberManager);
             logger.LogInformation("Created member {Username} from account {Account} via {Scheme}.", member.Username, account.AccountName, scheme);
@@ -205,6 +210,21 @@ public sealed class AccountProvisioning(
         await EnsureLinkAsync(member.Key, scheme, account.ProviderKey);
         scope.Complete();
         return ProvisioningResult.Ok;
+    }
+
+    /// <summary>
+    /// Refuses to create an account under a username that only a retired account carries
+    /// (<see cref="AccountRetirement.IsRetired"/>): a Windows SID, which is what the account name
+    /// falls back to when the identity server sends no name at all, or the <c>retired-</c> prefix.
+    /// Every sign-in to such an account is refused as retired, the first included, so making it
+    /// would leave an account nobody can use.
+    /// </summary>
+    private ProvisioningResult? RefuseRetiredName(SsoAccount account, string username, string scheme)
+    {
+        if (!AccountRetirement.IsRetired(username)) return null;
+        logger.LogWarning("No account was created for {Account} via {Scheme}: its username would be {Username}, a form reserved for retired accounts. The identity server sent no account name, or one that starts with {Prefix}.",
+            account.AccountName, scheme, username, AccountRetirement.RetiredUserNamePrefix);
+        return ProvisioningResult.Unauthorized($"No account can be created for {account.AccountName}, because the username {username} is reserved for retired accounts.");
     }
 
     private bool IsDirectoryManagedGroup(string? name)

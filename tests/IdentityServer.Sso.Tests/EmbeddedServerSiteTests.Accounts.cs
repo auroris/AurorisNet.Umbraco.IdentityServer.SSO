@@ -250,6 +250,48 @@ public sealed partial class EmbeddedServerSiteTests
     }
 
     [Fact]
+    public async Task A_sign_in_that_would_get_a_retired_accounts_name_is_refused_before_an_account_is_made()
+    {
+        using var scope = Site.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var members = services.GetRequiredService<IMemberService>();
+        var users = services.GetRequiredService<IUserService>();
+        var logins = services.GetRequiredService<IExternalLoginWithKeyService>();
+        const string unnamedSid = "S-1-5-21-100-200-300-4901";
+        const string prefixedSid = "S-1-5-21-100-200-300-4902";
+        const string reserved = "is reserved for retired accounts";
+
+        await WithAccountPolicyAsync(settings =>
+        {
+            settings.BackOfficeUsersManagedBy = AccountSource.ActiveDirectory;
+            settings.MembersManagedBy = AccountSource.ActiveDirectory;
+        }, async () =>
+        {
+            // A server that sends a subject and groups, and no name of any kind. The account name falls back to the SID,
+            // and a member named by a SID is a retired member: made now, it would be refused at every sign-in.
+            Claim[] unnamed = [new(ClaimTypes.NameIdentifier, unnamedSid), new(ClaimTypes.Role, "Sso Members")];
+            Assert.Contains(reserved, await ReceiveTicketAsync(services, DomainMembers, unnamed));
+            Assert.Null(members.GetByUsername(unnamedSid));
+            Assert.Null(members.GetByEmail(unnamedSid + "@localhost"));
+            Assert.Empty(logins.Find(DomainMembers, unnamedSid));
+            // Sent with a name, the same person gets a member.
+            Assert.Null(await ReceiveTicketAsync(services, DomainMembers,
+                [.. unnamed, new Claim(ClaimTypes.WindowsAccountName, "DOMAIN\\named.at.last")]));
+            Assert.Equal([unnamedSid], logins.GetExternalLogins(members.GetByUsername("named.at.last")!.Key).Select(login => login.ProviderKey));
+
+            // The prefix of an account retired without a SID is reserved the same way: for a member in its user name,
+            // for a backoffice user in its address, which becomes the username.
+            var prefixed = Account(prefixedSid, "DOMAIN\\retired-desk", "retired-desk@example.test");
+            Assert.Contains(reserved, await ReceiveTicketAsync(services, DomainMembers, (prefixed with { Groups = ["Sso Members"] }).ToClaims()));
+            Assert.Null(members.GetByEmail("retired-desk@example.test"));
+            Assert.Contains(reserved, await ReceiveTicketAsync(services, Domain, (prefixed with { Groups = ["Sso Editors"] }).ToClaims()));
+            Assert.Null(users.GetByEmail("retired-desk@example.test"));
+            Assert.Empty(logins.Find(DomainMembers, prefixedSid));
+            Assert.Empty(logins.Find(Domain, prefixedSid));
+        });
+    }
+
+    [Fact]
     public async Task With_local_accounts_switched_off_only_a_domain_account_passes_the_callback()
     {
         using var scope = Site.Services.CreateScope();
