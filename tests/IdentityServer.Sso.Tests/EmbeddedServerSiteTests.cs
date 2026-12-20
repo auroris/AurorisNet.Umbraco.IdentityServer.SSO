@@ -12,6 +12,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
+using OpenIddict.Abstractions;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Models;
 using Umbraco.Cms.Core.Services;
@@ -264,6 +265,61 @@ public sealed partial class EmbeddedServerSiteTests(EmbeddedServerSite fixture) 
         Assert.DoesNotContain("internal-detail", location.Query);
         // A member returns to the password form, so the page does not start single sign-on again.
         Assert.Equal(audience == "member", query.ContainsKey(SsoLoginUrls.LocalParameter));
+    }
+
+    [Fact]
+    public async Task A_client_record_left_by_a_former_release_is_refused_at_Umbracos_own_authorize_endpoint()
+    {
+        // Former releases kept the embedded server's clients in Umbraco's own store, where Umbraco's endpoints would
+        // still serve them. Both records here are complete enough for Umbraco to serve; only the first has the
+        // display name those releases gave their clients.
+        const string refusal = "may only use the /connect/authorize endpoint";
+        using var scope = Site.Services.CreateScope();
+        var applications = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+        ValueTask<object> RegisterAsync(string clientId, string displayName)
+        {
+            var descriptor = new OpenIddictApplicationDescriptor
+            {
+                ClientId = clientId,
+                DisplayName = displayName,
+                ClientType = OpenIddictConstants.ClientTypes.Public,
+            };
+            descriptor.RedirectUris.Add(new Uri(EmbeddedServerSite.RedirectUri));
+            descriptor.Permissions.Add(OpenIddictConstants.Permissions.Endpoints.Authorization);
+            descriptor.Permissions.Add(OpenIddictConstants.Permissions.GrantTypes.AuthorizationCode);
+            descriptor.Permissions.Add(OpenIddictConstants.Permissions.ResponseTypes.Code);
+            return applications.CreateAsync(descriptor, TestContext.Current.CancellationToken);
+        }
+
+        var former = await RegisterAsync("former-release-client", EmbeddedIdentityServerDefaults.ClientDisplayNamePrefix + "former-release-client");
+        var other = await RegisterAsync("other-store-client", "Another application");
+        try
+        {
+            using var client = Site.CreateClient();
+            async Task<string> AuthorizeAsync(string clientId)
+            {
+                using var response = await client.GetAsync("/umbraco/management/api/v1/security/back-office/authorize" + QueryString.Create(new Dictionary<string, string?>
+                {
+                    ["client_id"] = clientId,
+                    ["redirect_uri"] = EmbeddedServerSite.RedirectUri,
+                    ["response_type"] = "code",
+                    ["state"] = "state-1",
+                    ["code_challenge"] = Base64UrlEncoder.Encode(SHA256.HashData(RandomNumberGenerator.GetBytes(32))),
+                    ["code_challenge_method"] = "S256",
+                }), TestContext.Current.CancellationToken);
+                var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+                // The refusal reaches the client in its redirect address or in the page, depending on the server's settings.
+                return $"{(int)response.StatusCode} {WebUtility.UrlDecode(response.Headers.Location?.ToString())} {body}";
+            }
+
+            Assert.Contains(refusal, await AuthorizeAsync("former-release-client"));
+            Assert.DoesNotContain(refusal, await AuthorizeAsync("other-store-client"));
+        }
+        finally
+        {
+            await applications.DeleteAsync(former, TestContext.Current.CancellationToken);
+            await applications.DeleteAsync(other, TestContext.Current.CancellationToken);
+        }
     }
 
     [Fact]
