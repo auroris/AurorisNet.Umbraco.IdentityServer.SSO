@@ -69,15 +69,27 @@ internal sealed class EmbeddedIdentityServerBackchannelHandler(
         using var responseBody = new MemoryStream();
         innerContext.Response.Body = responseBody;
 
-        httpContextAccessor.HttpContext = innerContext;
-        try
+        // The accessor keeps the current context per execution flow, and setting it also clears the context it
+        // replaces for every flow that shares that one. Set here, the inner context would take the calling
+        // request's context away for the rest of that request, and putting it back from this method never reaches
+        // the caller. So the server runs in a flow of its own, which starts without a context and ends without one.
+        Task invocation;
+        using (ExecutionContext.SuppressFlow())
         {
-            await server.InvokeAsync(innerContext);
+            invocation = Task.Run(async () =>
+            {
+                httpContextAccessor.HttpContext = innerContext;
+                try
+                {
+                    await server.InvokeAsync(innerContext);
+                }
+                finally
+                {
+                    httpContextAccessor.HttpContext = null;
+                }
+            });
         }
-        finally
-        {
-            httpContextAccessor.HttpContext = outerContext;
-        }
+        await invocation;
 
         var response = new HttpResponseMessage((HttpStatusCode)innerContext.Response.StatusCode)
         {
