@@ -51,9 +51,12 @@ public sealed class ExternalServerSiteTests
         Assert.Null(site.Services.GetService<EmbeddedIdentityServerHost>());
         using var client = site.CreateClient();
         using (var authorize = await client.GetAsync("/connect/authorize?client_id=anything", TestContext.Current.CancellationToken))
+        using (var unknown = await client.GetAsync("/no-such-page/at-all?client_id=anything", TestContext.Current.CancellationToken))
         {
             Assert.NotEqual(HttpStatusCode.BadRequest, authorize.StatusCode);
             Assert.NotEqual(HttpStatusCode.Unauthorized, authorize.StatusCode);
+            // Umbraco answers it as it answers any address that is no page of the site.
+            Assert.Equal(unknown.StatusCode, authorize.StatusCode);
         }
 
         // The backoffice login screen has no button to show.

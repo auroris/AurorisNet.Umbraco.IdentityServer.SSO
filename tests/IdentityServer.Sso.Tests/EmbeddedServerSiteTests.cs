@@ -76,40 +76,38 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
     {
         using var scope = Site.Services.CreateScope();
         var services = scope.ServiceProvider;
-        var settings = services.GetRequiredService<IOptions<AccountsSettings>>().Value;
-        var original = backOffice ? settings.BackOfficeUsersManagedBy : settings.MembersManagedBy;
-        var name = backOffice ? Domain : DomainMembers;
-        var scheme = (await services.GetRequiredService<IAuthenticationSchemeProvider>().GetSchemeAsync(name))!;
-        var options = services.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>().Get(name);
+        var scheme = backOffice ? Domain : DomainMembers;
         var user = backOffice ? "editor-ticket" : "member-ticket";
         var email = user + "@example.test";
         var account = Account(backOffice ? "S-1-5-21-100-200-300-944" : "S-1-5-21-100-200-300-945", "DOMAIN\\" + user, email);
-        async Task<bool> RefusedAsync(params string[] groups)
-        {
-            var identity = new ClaimsIdentity((account with { Groups = groups }).ToClaims(), name);
-            var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), new AuthenticationProperties(), name);
-            var http = new DefaultHttpContext { RequestServices = services };
-            var received = new TicketReceivedContext(http, scheme, options, ticket);
-            await options.Events.TicketReceived(received);
-            return received.Result?.Handled == true;
-        }
+        Task<string?> SignInAsync(params string[] groups)
+            => ReceiveTicketAsync(services, scheme, (account with { Groups = groups }).ToClaims());
         bool Exists() => backOffice ? services.GetRequiredService<IUserService>().GetByEmail(email) is not null
                                     : services.GetRequiredService<IMemberService>().GetByEmail(email) is not null;
-        try
+        IEnumerable<string> GroupsHeld()
+        {
+            if (backOffice)
+                return services.GetRequiredService<IUserService>().GetByEmail(email)!.Groups.Select(held => held.Name ?? "");
+            var members = services.GetRequiredService<IMemberService>();
+            return members.GetAllRoles(members.GetByEmail(email)!.Id);
+        }
+
+        await WithAccountPolicyAsync(settings =>
         {
             if (backOffice) settings.BackOfficeUsersManagedBy = AccountSource.ActiveDirectory;
             else settings.MembersManagedBy = AccountSource.ActiveDirectory;
-            Assert.True(await RefusedAsync());
-            Assert.False(Exists());
-            Assert.False(await RefusedAsync(group));
-            Assert.True(Exists());
-            Assert.True(await RefusedAsync());
-        }
-        finally
+        }, async () =>
         {
-            if (backOffice) settings.BackOfficeUsersManagedBy = original;
-            else settings.MembersManagedBy = original;
-        }
+            Assert.Contains("is not in any directory group", await SignInAsync());
+            Assert.False(Exists());
+            Assert.Null(await SignInAsync(group));
+            Assert.True(Exists());
+            Assert.Equal([group], GroupsHeld());
+            // The directory has taken the group away. The refusal must be the policy's, not a failed update, and the
+            // membership must be gone: a refusal alone would also follow from groups that could not be saved.
+            Assert.Contains("is not in any directory group", await SignInAsync());
+            Assert.Empty(GroupsHeld());
+        });
     }
 
     [Fact]
@@ -252,39 +250,62 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
     }
 
     [Fact]
-    public async Task Token_exchange_succeeds_in_process_even_with_an_unreachable_Host_header_without_outbound_connections()
+    public async Task The_back_channel_answers_in_process_for_the_embedded_endpoints_only()
     {
         // RFC 2606 reserves .invalid so DNS resolution always fails, and port 65530 has no listener:
-        // any attempt to open an outbound HTTP socket to Request.Host would throw HttpRequestException.
-        const string unreachableHost = "unreachable-sso-host.invalid:65530";
-        var memberOptions = Site.Services.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>().Get(DomainMembers);
-
-        // 1. Direct back-channel POST to the unreachable Host is answered in memory by EmbeddedIdentityServerHost.
-        using (var directTokenResponse = await memberOptions.Backchannel.PostAsync(
-            $"https://{unreachableHost}/connect/token",
-            new FormUrlEncodedContent(new Dictionary<string, string>
+        // any attempt to open an outbound HTTP socket to this address would throw HttpRequestException.
+        const string unreachable = "https://unreachable-sso-host.invalid:65530";
+        var backchannel = Site.Services.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>().Get(DomainMembers).Backchannel;
+        async Task<string?> RedeemAsync(string tokenEndpoint)
+        {
+            using var response = await backchannel.PostAsync(tokenEndpoint, new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 ["grant_type"] = "authorization_code",
                 ["client_id"] = EmbeddedServerSite.SiteClientId,
                 ["code"] = "non-existent-code",
-                ["redirect_uri"] = $"https://{unreachableHost}/signin-oidc/member",
+                ["redirect_uri"] = unreachable + "/signin-oidc/member",
                 ["code_verifier"] = "a-test-verifier-with-at-least-forty-three-characters-1234567",
-            }),
-            TestContext.Current.CancellationToken))
-        {
-            Assert.Equal(HttpStatusCode.BadRequest, directTokenResponse.StatusCode);
-            var payload = await directTokenResponse.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-            Assert.Equal("invalid_grant", JsonDocument.Parse(payload).RootElement.GetProperty("error").GetString());
+            }), TestContext.Current.CancellationToken);
+            var payload = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+            Assert.True(response.StatusCode == HttpStatusCode.BadRequest, $"{tokenEndpoint} answered {(int)response.StatusCode}: {payload}");
+            return JsonDocument.Parse(payload).RootElement.GetProperty("error").GetString();
         }
 
-        // 2. Full end-to-end OIDC browser sign-in + in-process back-channel token redemption with an unreachable Host port.
-        // Allocate and immediately close a local TCP port so nothing listens on localhost:<closedPort>.
+        // The token endpoint of the unreachable host is answered in memory by EmbeddedIdentityServerHost, also where
+        // the site is mounted under a path of its own.
+        Assert.Equal("invalid_grant", await RedeemAsync(unreachable + "/connect/token"));
+        Assert.Equal("invalid_grant", await RedeemAsync(unreachable + "/wing/connect/token"));
+
+        // Any other address is not the identity server's. It is reported missing here, and nothing is fetched.
+        using (var other = await backchannel.GetAsync(unreachable + "/umbraco/management/api/v1/server/status", TestContext.Current.CancellationToken))
+            Assert.Equal(HttpStatusCode.NotFound, other.StatusCode);
+
+        // The sign-in callback redeems its code in the middle of a request, which must still be the current request
+        // when the exchange returns.
+        var accessor = Site.Services.GetRequiredService<IHttpContextAccessor>();
+        var callback = new DefaultHttpContext { RequestServices = Site.Services };
+        callback.Request.PathBase = "/mounted";
+        accessor.HttpContext = callback;
+        try
+        {
+            Assert.Equal("invalid_grant", await RedeemAsync(unreachable + "/mounted/connect/token"));
+            Assert.Same(callback, accessor.HttpContext);
+        }
+        finally
+        {
+            accessor.HttpContext = null;
+        }
+    }
+
+    [Fact]
+    public async Task Sign_in_redeems_its_code_in_process_when_the_address_the_browser_used_is_unreachable()
+    {
         // The simulated browser routes its front-channel requests into Kestrel while sending Host: localhost:<closedPort>.
         // Inside the server, OpenIdConnectHandler has no such routing, so redeeming the code at http://localhost:<closedPort>/connect/token
         // would fail with Connection Refused if any outbound TCP socket were opened; it succeeds ONLY in memory.
-        if (!OperatingSystem.IsWindows())
-            return;
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Signing in needs Windows authentication for the account running the tests.");
 
+        // Allocate and immediately close a local TCP port so nothing listens on localhost:<closedPort>.
         int closedPort;
         using (var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0))
         {
@@ -442,6 +463,49 @@ public sealed class EmbeddedServerSiteTests(EmbeddedServerSite fixture) : IClass
         Assert.False(retired.IsApproved);
         Assert.Equal(ProvisioningResult.Unauthorized("This account has been retired."),
             await Site.ProvisionAsync(p => p.ProvisionMemberAsync(Account(sid, "DOMAIN\\Member.User"), DomainMembers)));
+    }
+
+    /// <summary>
+    /// Hands a provider's callback a validated ticket, as the OpenID Connect handler does once the identity server has
+    /// answered, and returns the refusal the person is sent back with, or null when the sign-in goes on to Umbraco.
+    /// <paramref name="linkingUserId"/> is the id of the signed-in user who is linking the provider from their profile,
+    /// when that is what the sign-in is for.
+    /// </summary>
+    private static async Task<string?> ReceiveTicketAsync(IServiceProvider services, string scheme, IEnumerable<Claim> claims, string? linkingUserId = null)
+    {
+        var registered = (await services.GetRequiredService<IAuthenticationSchemeProvider>().GetSchemeAsync(scheme))!;
+        var options = services.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>().Get(scheme);
+        var properties = new AuthenticationProperties();
+        // ASP.NET Core Identity marks a link started for a signed-in user with that user's id under this name.
+        if (linkingUserId is not null) properties.Items["XsrfId"] = linkingUserId;
+        var http = new DefaultHttpContext { RequestServices = services };
+        var ticket = new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, scheme)), properties, scheme);
+        var received = new TicketReceivedContext(http, registered, options, ticket);
+        await options.Events.TicketReceived(received);
+        if (received.Result?.Handled != true) return null;
+
+        Assert.Equal(StatusCodes.Status302Found, http.Response.StatusCode);
+        var location = new Uri(new Uri("https://site.example"), http.Response.Headers.Location.ToString());
+        return QueryHelpers.ParseQuery(location.Query)[SsoRefusal.DeniedParameter].ToString();
+    }
+
+    /// <summary>
+    /// Runs <paramref name="test"/> with the site's account policy changed, and puts the policy back whatever happens.
+    /// The policy is one object for the whole site, which the tests of this class share and run one at a time.
+    /// </summary>
+    private async Task WithAccountPolicyAsync(Action<AccountsSettings> change, Func<Task> test)
+    {
+        var settings = Site.Services.GetRequiredService<IOptions<AccountsSettings>>().Value;
+        var original = (settings.BackOfficeUsersManagedBy, settings.MembersManagedBy, settings.ActiveDirectoryGroupPattern, settings.LinkByUserNameOnFirstSignIn);
+        change(settings);
+        try
+        {
+            await test();
+        }
+        finally
+        {
+            (settings.BackOfficeUsersManagedBy, settings.MembersManagedBy, settings.ActiveDirectoryGroupPattern, settings.LinkByUserNameOnFirstSignIn) = original;
+        }
     }
 
     /// <summary>A sign-in as a provider presents it, with a domain account name such as <c>DOMAIN\Test.User</c>.</summary>
