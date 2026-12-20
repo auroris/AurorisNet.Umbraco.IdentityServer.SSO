@@ -118,12 +118,12 @@ separate keys. The embedded server refuses Umbraco's clients at `/connect/`, and
 clients exist in its configuration only. The package leaves Umbraco's grant types, PKCE
 requirement, token formats and lifetimes as Umbraco sets them.
 
-When the site signs in through its own server, it redeems the code by calling its own
-`/connect/token` at the address the browser used. DNS, IIS bindings, firewalls and proxies
-must allow that call. For a certificate the server does not trust, set
-`IdentityServer:AcceptAnyServerCertificate`. The site takes the issuer and the signing keys
-from the server in the same process, so a forged `Host` header cannot point the sign-in at
-another server.
+When the site signs in through its own server, it redeems the code inside its own process:
+the token request goes straight to the embedded server and never leaves the site. DNS, IIS
+bindings, firewalls, proxies and certificates play no part in it, and
+`IdentityServer:AcceptAnyServerCertificate` applies to an external server only. The site
+also takes the issuer and the signing keys from the server in the same process, so a forged
+`Host` header cannot point the sign-in at another server.
 
 ## IIS Windows authentication
 
@@ -173,7 +173,7 @@ Windows sign-in, enable Windows Authentication for the site and restart it.
 | The browser keeps prompting for credentials, or `/connect/authorize` answers 401 repeatedly. | Browsers send Windows credentials silently only to sites in the Local Intranet zone (Edge, Chrome) or listed in `network.negotiate-auth.trusted-uris` (Firefox). Add the site there. In IIS, check that Windows Authentication is enabled. |
 | A domain account signs in with NTLM where Kerberos is expected. | The host name has no SPN for the application pool's account. Register one with `setspn -S HTTP/host.domain DOMAIN\account`. NTLM still signs people in, and local accounts always use it. |
 | `/connect/authorize` answers `invalid_request` and names the client id or the redirect address. | The client is not listed, or its redirect address differs from the listed one. |
-| The browser returns to the password form after `/signin-oidc/...`. | The site could not redeem the code: it could not reach its own token endpoint at the address the browser used, or it restarted after it issued the code. The log records the failure, and names a code the server refused as `Authorization code refused`. See [Separation from Umbraco's server](#separation-from-umbracos-server). |
+| The browser returns to the password form after `/signin-oidc/...`. | The site could not redeem the code: it restarted after it issued the code, or another worker process received the callback. The log records the failure, and names a code the server refused as `Authorization code refused`. See [Keys](#keys). |
 | The embedded server answers `access_denied`, and the login screen has no provider button. | IIS has Anonymous Authentication only. See [With Anonymous Authentication only](#with-anonymous-authentication-only). |
 | Startup stops with `IdentityServer:Authority is empty ... EmbeddedIdentityServer:Enabled is false`. | Enable the embedded server, or set `Authority` to an external server. |
 | A Windows Security dialog opens after a backoffice sign-out. | IIS adds Windows challenges under `umbraco`. Run the helper script from [IIS Windows authentication](#iis-windows-authentication). |
