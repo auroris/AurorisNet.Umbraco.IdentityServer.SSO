@@ -57,6 +57,11 @@ internal sealed class TestSite(WebApplication app, string root) : IAsyncDisposab
             ["Umbraco:CMS:Unattended:UnattendedUserPassword"] = AdminPassword,
             // Usernames are Windows account names here, as on the intranet sites this package serves.
             ["Umbraco:CMS:Security:UsernameIsEmail"] = "false",
+            // Umbraco's background jobs write to the database on a timer, and on SQLite a write during a test can
+            // stall it. An hour puts them past the end of every test.
+            ["Umbraco:CMS:DistributedJobs:Delay"] = "01:00:00",
+            ["Umbraco:CMS:Global:DatabaseServerMessenger:TimeBetweenSyncOperations"] = "01:00:00",
+            ["Umbraco:CMS:Global:DatabaseServerRegistrar:WaitTimeBetweenCalls"] = "01:00:00",
         });
         builder.Configuration.AddInMemoryCollection(settings);
         builder.CreateUmbracoBuilder().AddBackOffice().AddWebsite().AddComposers().AddSingleSignOn().Build();

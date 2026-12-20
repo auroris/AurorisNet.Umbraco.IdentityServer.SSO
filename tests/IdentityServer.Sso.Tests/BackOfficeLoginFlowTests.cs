@@ -34,6 +34,7 @@ public sealed class BackOfficeLoginFlowTests
     [InlineData(false, "Debug", "Debug", null)]
     [InlineData(true, "Form", "Debug", null)]
     [InlineData(true, "Auto", "Debug", null)]
+    [InlineData(true, "Form", "Form", null)]
     [InlineData(true, "Form", "IdentityServer", "Umbraco.Domain")]
     public async Task The_manifest_offers_the_provider_and_redirects_only_for_the_selected_flow(
         bool debug, string defaultFlow, string debugFlow, string? redirectScheme)
@@ -79,9 +80,21 @@ public sealed class BackOfficeLoginFlowTests
         Assert.Empty(catalog.BackOfficeLogins);
         Assert.Single(catalog.BackOffice);
         Assert.Empty(await new SsoPackageManifestReader(catalog, login, hosting, embedded).ReadPackageManifestsAsync());
+        // The member sign-in views lose it too, while linking and lookups still span it.
+        Assert.Empty(catalog.MemberLogins);
+        Assert.Single(catalog.Member);
+        Assert.Single(catalog.All);
         // An external identity server authenticates people itself.
-        var external = Options.Create(new IdentityServerSettings { Enabled = true, Authority = "https://idp.example" });
-        Assert.Single(new SsoProviderCatalog(external, new WindowsAuthenticationAvailability([new DisabledIntegratedAuth()])).BackOfficeLogins);
+        var external = Options.Create(new IdentityServerSettings { Enabled = true, Name = "Domain", Authority = "https://idp.example" });
+        var elsewhere = new SsoProviderCatalog(external, new WindowsAuthenticationAvailability([new DisabledIntegratedAuth()]));
+        Assert.Equal(["Domain"], elsewhere.BackOfficeLogins.Select(provider => provider.Suffix));
+        Assert.Equal(["Domain"], elsewhere.MemberLogins.Select(provider => provider.Suffix));
+        // Where Windows authentication is there, or nothing says otherwise, the embedded server is offered to both.
+        foreach (var offered in new[] { new SsoProviderCatalog(embedded), new SsoProviderCatalog(embedded, new WindowsAuthenticationAvailability([])) })
+        {
+            Assert.Single(offered.BackOfficeLogins);
+            Assert.Single(offered.MemberLogins);
+        }
     }
 
     private sealed class DisabledIntegratedAuth : Microsoft.AspNetCore.Hosting.Server.IServerIntegratedAuth

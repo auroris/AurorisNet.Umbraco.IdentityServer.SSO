@@ -208,19 +208,7 @@ public sealed class ExternalServerSiteTests
         Assert.Equal([sid1], externalLogins.GetExternalLogins(memberA.Key).Select(l => l.ProviderKey));
 
         // ── 2. BackOffice Users: User A (SID-1) links shared.user@example.test; User B (SID-2) with the same email is refused ──
-        string backOfficeVerifier = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32));
-        string backOfficeChallenge = Base64UrlEncoder.Encode(SHA256.HashData(Encoding.ASCII.GetBytes(backOfficeVerifier)));
-        string backOfficeStartUrl = "/umbraco/management/api/v1/security/back-office/authorize" + QueryString.Create(new Dictionary<string, string?>
-        {
-            ["client_id"] = "umbraco-back-office",
-            ["redirect_uri"] = site.Origin + "/umbraco/oauth_complete",
-            ["response_type"] = "code",
-            ["scope"] = "openid",
-            ["state"] = "bo-state-1",
-            ["code_challenge"] = backOfficeChallenge,
-            ["code_challenge_method"] = "S256",
-            ["identity_provider"] = "Umbraco.Domain",
-        });
+        string backOfficeStartUrl = BackOfficeStartUrl(site);
 
         authority.SetUser(sid1, "DOMAIN\\user.a", "User A", sharedUserEmail);
         var userAResult = await RunOidcFlowAsync(site, authority, backOfficeStartUrl, TestContext.Current.CancellationToken);
@@ -260,6 +248,123 @@ public sealed class ExternalServerSiteTests
         var retiredQuery = QueryHelpers.ParseQuery(retiredUserResult.FinalLocation.Query);
         Assert.True(retiredQuery.ContainsKey(SsoRefusal.DeniedParameter), retiredUserResult.FinalLocation.ToString());
         Assert.Contains("retired", retiredQuery[SsoRefusal.DeniedParameter].ToString(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Under_the_shipped_defaults_a_hand_made_user_is_refused_and_a_hand_made_member_is_claimed_by_its_email()
+    {
+        await using var authority = await TestOidcAuthority.StartAsync(TestContext.Current.CancellationToken);
+        // Nothing but what a site must set to sign in through a server: every account setting is the shipped default.
+        await using var site = await TestSite.StartAsync(new Dictionary<string, string?>
+        {
+            ["IdentityServer:Enabled"] = "true",
+            ["IdentityServer:Name"] = "Domain",
+            ["IdentityServer:Authority"] = authority.Origin,
+            ["IdentityServer:RequireHttpsMetadata"] = "false",
+            ["IdentityServer:ClientId"] = "sso-site",
+        }, TestContext.Current.CancellationToken);
+
+        var accounts = site.Services.GetRequiredService<IOptions<AccountsSettings>>().Value;
+        Assert.Equal(AccountSource.Umbraco, accounts.BackOfficeUsersManagedBy);
+        Assert.Equal(AccountSource.Umbraco, accounts.MembersManagedBy);
+        Assert.True(accounts.LinkByUserNameOnFirstSignIn);
+        var provider = site.Services.GetRequiredService<IOptions<IdentityServerSettings>>().Value;
+        Assert.False(provider.BackOfficeAutoLink.AutoLinkExternalAccount);
+        Assert.True(provider.MemberAutoLink.AutoLinkExternalAccount);
+
+        var externalLogins = site.Services.GetRequiredService<IExternalLoginWithKeyService>();
+        var memberService = site.Services.GetRequiredService<IMemberService>();
+        var userService = site.Services.GetRequiredService<IUserService>();
+        const string memberStart = "/umbraco/surface/MemberLogin/Login?provider=UmbracoMembers.Domain&returnUrl=%2Fwelcome%2F";
+
+        // A backoffice user made by hand, with the person's account name and email. Backoffice auto-linking is off by
+        // default and nothing else matches a name in Umbraco mode, so single sign-on does not open the account: Umbraco
+        // sends the person to its login page, with no reason, and the user stays as it was.
+        const string userSid = "S-1-5-21-710-810-910-1001";
+        var user = await site.CreateUserAsync("handmade.editor", "handmade.editor@example.test", "Hand Made Editor");
+        var users = userService.GetAll(0, int.MaxValue, out _).Count();
+        authority.SetUser(userSid, "DOMAIN\\handmade.editor", "Hand Made Editor", "handmade.editor@example.test");
+        var refused = await RunOidcFlowAsync(site, authority, BackOfficeStartUrl(site), TestContext.Current.CancellationToken);
+        Assert.Equal("/umbraco/login", refused.FinalLocation.AbsolutePath);
+        var refusedQuery = QueryHelpers.ParseQuery(refused.FinalLocation.Query);
+        Assert.False(refusedQuery.ContainsKey(SsoRefusal.DeniedParameter), refused.FinalLocation.ToString());
+        Assert.Empty(externalLogins.GetExternalLogins(user.Key));
+        Assert.Empty(externalLogins.Find("Umbraco.Domain", userSid));
+        Assert.Null((await userService.GetAsync(user.Key))!.LastLoginDate);
+        Assert.Equal(users, userService.GetAll(0, int.MaxValue, out _).Count());
+        // The login page drops the provider from the request it resumes, so a password finishes the sign-in instead of
+        // starting single sign-on again.
+        using (var client = site.CreateClient())
+        using (var login = await client.GetAsync(refused.FinalLocation.PathAndQuery, TestContext.Current.CancellationToken))
+        {
+            Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
+            var form = new Uri(site.Address, login.Headers.Location!);
+            Assert.Equal("/umbraco/login", form.AbsolutePath);
+            var resumed = new Uri(site.Address, QueryHelpers.ParseQuery(form.Query)["ReturnUrl"].ToString());
+            Assert.Equal("/umbraco/management/api/v1/security/back-office/authorize", resumed.AbsolutePath);
+            var resumedQuery = QueryHelpers.ParseQuery(resumed.Query);
+            Assert.False(resumedQuery.ContainsKey("identity_provider"));
+            Assert.Equal("bo-state-1", resumedQuery["state"].ToString());
+        }
+
+        // Once the identity is linked to the user, as linking from the profile or adding the user from the directory
+        // does, the same sign-in opens the account.
+        using (var scope = site.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<AccountProvisioning>().LinkAsync(user.Key, userSid, ["Umbraco.Domain"]);
+        var opened = await RunOidcFlowAsync(site, authority, BackOfficeStartUrl(site), TestContext.Current.CancellationToken);
+        Assert.Equal("/umbraco/oauth_complete", opened.FinalLocation.AbsolutePath);
+        Assert.True(QueryHelpers.ParseQuery(opened.FinalLocation.Query).ContainsKey("code"), opened.FinalLocation.ToString());
+        Assert.NotNull((await userService.GetAsync(user.Key))!.LastLoginDate);
+        Assert.Equal(users, userService.GetAll(0, int.MaxValue, out _).Count());
+
+        // A member made by hand with the person's email. Member auto-linking is on by default, so Umbraco links the
+        // member that has the email to the identity and signs the person in. No second member is made.
+        const string memberSid = "S-1-5-21-710-810-910-2002";
+        var member = site.CreateMember("handmade.member", "handmade.member@example.test", "Hand Made Member");
+        Assert.Null(member.LastLoginDate);
+        var members = memberService.GetAll(0, int.MaxValue, out _).Count();
+        authority.SetUser(memberSid, "DOMAIN\\handmade.member", "Hand Made Member", "handmade.member@example.test");
+        var claimed = await RunOidcFlowAsync(site, authority, memberStart, TestContext.Current.CancellationToken);
+        Assert.False(QueryHelpers.ParseQuery(claimed.FinalLocation.Query).ContainsKey(SsoRefusal.DeniedParameter), claimed.FinalLocation.ToString());
+        Assert.Equal([memberSid], externalLogins.GetExternalLogins(member.Key).Select(login => login.ProviderKey));
+        Assert.Equal(members, memberService.GetAll(0, int.MaxValue, out _).Count());
+        Assert.Equal("handmade.member", memberService.GetById(member.Key)!.Username);
+        Assert.NotNull(memberService.GetById(member.Key)!.LastLoginDate);
+
+        // A member made by hand whose username is the person's account name, under another address. Umbraco matches on
+        // the email alone, so the member made by hand is passed over and the person gets a new member, named by their
+        // email.
+        const string namedSid = "S-1-5-21-710-810-910-3003";
+        var named = site.CreateMember("named.member", "another.address@example.test", "Named Member");
+        authority.SetUser(namedSid, "DOMAIN\\named.member", "Named Member", "named.member@example.test");
+        var created = await RunOidcFlowAsync(site, authority, memberStart, TestContext.Current.CancellationToken);
+        Assert.False(QueryHelpers.ParseQuery(created.FinalLocation.Query).ContainsKey(SsoRefusal.DeniedParameter), created.FinalLocation.ToString());
+        Assert.Empty(externalLogins.GetExternalLogins(named.Key));
+        Assert.Null(memberService.GetById(named.Key)!.LastLoginDate);
+        var second = memberService.GetByEmail("named.member@example.test");
+        Assert.NotNull(second);
+        Assert.NotEqual(named.Key, second.Key);
+        Assert.Equal("named.member@example.test", second.Username);
+        Assert.Equal([namedSid], externalLogins.GetExternalLogins(second.Key).Select(login => login.ProviderKey));
+        Assert.NotNull(second.LastLoginDate);
+        Assert.Equal(members + 2, memberService.GetAll(0, int.MaxValue, out _).Count());
+    }
+
+    /// <summary>The request the backoffice makes to sign in through the provider, with a PKCE challenge of its own.</summary>
+    private static string BackOfficeStartUrl(TestSite site)
+    {
+        var verifier = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32));
+        return "/umbraco/management/api/v1/security/back-office/authorize" + QueryString.Create(new Dictionary<string, string?>
+        {
+            ["client_id"] = "umbraco-back-office",
+            ["redirect_uri"] = site.Origin + "/umbraco/oauth_complete",
+            ["response_type"] = "code",
+            ["scope"] = "openid",
+            ["state"] = "bo-state-1",
+            ["code_challenge"] = Base64UrlEncoder.Encode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))),
+            ["code_challenge_method"] = "S256",
+            ["identity_provider"] = "Umbraco.Domain",
+        });
     }
 
     private static ExternalLoginInfo BuildExternalLoginInfo(string provider, string providerKey, string name, string email)

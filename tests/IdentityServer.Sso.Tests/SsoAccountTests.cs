@@ -129,6 +129,17 @@ public sealed class SsoAccountTests
     public void A_user_name_is_folded_to_the_characters_Identity_allows(string userName, string expected)
         => Assert.Equal(expected, SsoAccount.NormalizeUserName(userName));
 
+    [Theory]
+    [InlineData("S\u00f8ren", "Sren")]
+    [InlineData("Stra\u00dfe", "Strae")]
+    [InlineData("\u0141ukasz \u00c6gir", "ukaszgir")]
+    public void A_letter_that_is_no_plain_letter_with_an_accent_is_dropped_from_a_user_name(string userName, string expected)
+    {
+        // Only an accent comes off a letter. A letter Unicode does not build from a plain one goes altogether, where a
+        // reader would expect Soren and Strasse. Accounts were named this way, so the names must keep coming out the same.
+        Assert.Equal(expected, SsoAccount.NormalizeUserName(userName));
+    }
+
     [Fact]
     public void A_pre_created_account_may_carry_the_email_the_account_name_or_a_form_of_the_user_name()
     {
