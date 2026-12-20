@@ -85,7 +85,7 @@ when:
 |---|---|
 | `openid` | `sub`, the Windows SID, and `.../identity/claims/name`, the directory display name or the account name |
 | `profile` | `.../windowsaccountname` (`DOMAIN\user`), and `.../givenname`, `.../surname` and `.../homephone` when the directory has them |
-| `email` | `.../emailaddress`, the directory email or `user@localhost` |
+| `email` | `.../emailaddress`, the directory email, or `<SID>@localhost` for an account that has none, such as a local machine account |
 | `roles` | one `.../claims/role` for each direct group membership that `Groups` selects, without the domain prefix |
 
 `Groups` holds .NET regular expressions, matched against direct group names without regard

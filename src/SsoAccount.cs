@@ -32,8 +32,10 @@ public sealed partial record SsoAccount(
     public const string AccountNameClaim = ClaimTypes.WindowsAccountName;
 
     /// <summary>
-    /// The email Umbraco stores. Umbraco requires one, and local accounts have none, so those get
-    /// a synthetic <c>user@localhost</c> address, which is also what the identity server sends.
+    /// The email Umbraco stores. Umbraco requires one, so an account that arrives without one gets
+    /// a synthetic <c>user@localhost</c> address. The identity server sends an address of its own
+    /// for an account that has none, <c>SID@localhost</c>, so this one is only used for a caller
+    /// or a server that gives no email at all.
     /// </summary>
     public string EffectiveEmail => Email ?? $"{UserName}@localhost";
 
