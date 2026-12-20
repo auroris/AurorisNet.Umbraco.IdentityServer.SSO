@@ -7,8 +7,13 @@ namespace IdentityServer.Sso;
 public enum AccountSource
 {
     /// <summary>
-    /// Manual. An administrator creates the account in the backoffice first; single sign-on
-    /// links to it by email or account name and never creates one. Groups are managed in Umbraco.
+    /// Umbraco's own external sign-in decides. An identity that is already linked to an account
+    /// opens it. For an identity that is not, the audience's <c>AutoLinkExternalAccount</c> setting
+    /// applies. On, which is the default for members, Umbraco links the account that has the
+    /// person's email, or creates one. Off, which is the default for the backoffice, nothing is
+    /// linked or created: a user made by hand is sent to the password form until the identity is
+    /// linked from the user's profile or the user is added from the directory. An account name
+    /// alone matches nothing in this mode. Groups are managed in Umbraco.
     /// </summary>
     Umbraco,
 

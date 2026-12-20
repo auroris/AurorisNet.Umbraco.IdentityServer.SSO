@@ -55,8 +55,8 @@ Under IIS, enable both Windows Authentication and Anonymous Authentication and r
 | `ClientId` / `ClientSecret` | empty | OIDC client credentials (`ClientSecret` optional for public/embedded clients). |
 | `BackOfficeEnabled` / `MemberEnabled` | `true` | Enable SSO per audience. |
 | `DenyLocalLogin` | `false` | Hides the backoffice password form. |
-| `BackOfficeAutoLink:AutoLinkExternalAccount` | `false` | Auto-create backoffice users on first sign-in. |
-| `MemberAutoLink:AutoLinkExternalAccount` | `true` | Auto-create members on first sign-in. |
+| `BackOfficeAutoLink:AutoLinkExternalAccount` | `false` | On first sign-in, links the backoffice user with the same email, or creates one. Off, only a user already linked signs in; anyone else gets the password form. |
+| `MemberAutoLink:AutoLinkExternalAccount` | `true` | On first sign-in, links the member with the same email, or creates one. |
 
 All settings across all four sections, login flows, member Razor helpers, account seeding, and retirement rules are in [Configuration and flows](https://github.com/auroris/AurorisNet.Umbraco.IdentityServer.SSO/blob/main/docs/configuration.md).
 
